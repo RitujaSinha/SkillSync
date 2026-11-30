@@ -2,6 +2,9 @@ import express from "express";
 import cors from "cors";
 import helmet from "helmet";
 
+//allocation routes
+import allocationRoutes from "./routes/allocation.routes.js";
+
 const app = express();
 
 app.use(helmet());
@@ -19,5 +22,9 @@ app.get("/api/health", (req, res) => {
         message: "Server is running!"
     });
 });
+
+
+//allocation routes
+app.use("/api/allocations", allocationRoutes);
 
 export default app;
