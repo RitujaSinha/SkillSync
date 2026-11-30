@@ -1,6 +1,7 @@
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
+import projectRouter from "./routes/project.routes.js";
 
 const app = express();
 
@@ -13,10 +14,45 @@ app.use(cors({
 
 app.use(express.json({ limit: "10kb" }));
 
+app.use("/api/projects", projectRouter);
+
 app.get("/api/health", (req, res) => {
     res.status(200).json({
         success: true,
         message: "Server is running!"
+    });
+});
+
+app.use((error, req, res, next) => {
+    const isProjectEndpoint = req.path === "/api/projects"
+        || req.path.startsWith("/api/projects/");
+
+    if (!isProjectEndpoint || res.headersSent) {
+        return next(error);
+    }
+
+    const isInvalidJson = error.type === "entity.parse.failed";
+    const isBodyTooLarge = error.type === "entity.too.large";
+    const statusCode = isInvalidJson ? 400 : isBodyTooLarge ? 413 : 500;
+    const code = isInvalidJson
+        ? "INVALID_JSON"
+        : isBodyTooLarge
+            ? "REQUEST_BODY_TOO_LARGE"
+            : "INTERNAL_SERVER_ERROR";
+    const message = isInvalidJson
+        ? "The request body contains invalid JSON."
+        : isBodyTooLarge
+            ? "The request body is too large."
+            : "An unexpected error occurred.";
+
+    if (statusCode === 500) {
+        console.error("Project request failed:", error);
+    }
+
+    return res.status(statusCode).json({
+        success: false,
+        code,
+        message
     });
 });
 
