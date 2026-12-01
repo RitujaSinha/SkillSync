@@ -4,7 +4,7 @@ import helmet from "helmet";
 import cookieParser from "cookie-parser";
 import rateLimit from "express-rate-limit";
 import authRoutes from "./routes/auth.routes.js";
-
+import employeeRoutes from "./routes/employee.routes.js";
 import projectRouter from "./routes/project.routes.js";
 import analyticsRoutes from "./routes/analytics/analytics.routes.js";
 import historyRoutes from "./routes/project/history.routes.js";
@@ -33,7 +33,7 @@ app.use(cookieParser());
 
 // Routes
 app.use("/api/auth", authRoutes);
-
+app.use("/api/employees", employeeRoutes);
 app.use("/api/projects", projectRouter);
 
 app.get("/api/health", (req, res) => {
