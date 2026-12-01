@@ -238,6 +238,30 @@ model TaskDependency {
 // ==========================================
 // 4. RESOURCE ALLOCATION
 // ==========================================
+model Allocation {
+  id         String @id @default(uuid())
+  projectId  String
+  employeeId String
+
+  project  Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  startDate DateTime
+  endDate   DateTime
+  allocationPercentage Int @default(100)
+  status    AllocationStatus @default(PENDING)
+
+  history AllocationHistory[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([projectId, employeeId])
+  @@index([employeeId, status, startDate, endDate])
+  @@index([projectId, status])
+}
+
+
 
 model AllocationHistory {
   id           String @id @default(uuid())
