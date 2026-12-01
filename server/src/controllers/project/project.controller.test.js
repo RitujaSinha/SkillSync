@@ -16,6 +16,29 @@ import { createProjectSkillSchema } from "../../validators/project/project.valid
 
 const validProjectId = "c727c26e-9c70-4b99-99fd-d738a967f214";
 
+const projectRouteTestIdentities = {
+    valid: {
+        userId: "authenticated-test-user",
+        employeeId: null,
+        role: "EMPLOYEE"
+    },
+    manager: {
+        userId: "manager-account",
+        employeeId: "manager-employee",
+        role: "MANAGER"
+    },
+    admin: {
+        userId: "admin-account",
+        employeeId: null,
+        role: "ADMIN"
+    },
+    legacy: { id: "legacy-test-user" },
+    missingUserId: { employeeId: null, role: "EMPLOYEE" },
+    missingEmployeeId: { userId: "test-user", role: "EMPLOYEE" },
+    malformedEmployeeId: { userId: "test-user", employeeId: 42, role: "EMPLOYEE" },
+    invalidRole: { userId: "test-user", employeeId: null, role: "OWNER" }
+};
+
 /** Supplies only the Express response methods exercised by SkillSync controller tests. */
 function createResponse() {
     return {
@@ -44,6 +67,30 @@ function createRequest({ body = {}, params = {}, query = {}, prisma } = {}) {
         query,
         app: { locals: { prisma } }
     };
+}
+
+/** Test-only middleware assigns fixed req.user fixtures; runtime authorization ignores bodies and query identity. */
+function createProjectRouteTestApp(prisma) {
+    const app = express();
+    app.use(express.json());
+    app.use((req, res, next) => {
+        const identityName = req.get("x-test-identity");
+
+        if (Object.prototype.hasOwnProperty.call(projectRouteTestIdentities, identityName)) {
+            req.user = projectRouteTestIdentities[identityName];
+        }
+
+        next();
+    });
+    app.locals.prisma = prisma;
+    app.use("/api/projects", projectRouter);
+    return app;
+}
+
+function listenForProjectRouteTest(app) {
+    return new Promise((resolve) => {
+        const server = app.listen(0, () => resolve(server));
+    });
 }
 
 /** Provides isolated project Prisma methods for SkillSync controller response tests. */
@@ -900,7 +947,7 @@ test("retrieval and update authorization remain fail-closed with creation bypass
     app.use(express.json());
     app.use((req, res, next) => {
         if (req.get("x-test-authenticated") === "true") {
-            req.user = { id: "authenticated-test-user" };
+            req.user = projectRouteTestIdentities.valid;
         }
         next();
     });
@@ -1090,6 +1137,244 @@ test("retrieval and update authorization remain fail-closed with creation bypass
             "PROJECT_SKILL_AUTHORIZATION_NOT_CONFIGURED"
         );
         assert.equal(databaseCalls, 0);
+    } finally {
+        await new Promise((resolve, reject) => {
+            server.close((error) => error ? reject(error) : resolve());
+        });
+
+        if (previousNodeEnv === undefined) {
+            delete process.env.NODE_ENV;
+        } else {
+            process.env.NODE_ENV = previousNodeEnv;
+        }
+        if (previousCreateBypass === undefined) {
+            delete process.env.ALLOW_UNAUTHENTICATED_PROJECT_CREATE;
+        } else {
+            process.env.ALLOW_UNAUTHENTICATED_PROJECT_CREATE = previousCreateBypass;
+        }
+    }
+});
+
+// Prevent malformed or legacy claims from reaching controllers, even with the create-only bypass enabled.
+test("rejects legacy and malformed project identities, including during development bypass", async () => {
+    const previousNodeEnv = process.env.NODE_ENV;
+    const previousCreateBypass = process.env.ALLOW_UNAUTHENTICATED_PROJECT_CREATE;
+    let databaseCalls = 0;
+    const app = createProjectRouteTestApp({
+        project: {
+            findMany: async () => {
+                databaseCalls += 1;
+                return [];
+            },
+            create: async () => {
+                databaseCalls += 1;
+                return {};
+            }
+        }
+    });
+    const server = await listenForProjectRouteTest(app);
+
+    process.env.NODE_ENV = "development";
+    process.env.ALLOW_UNAUTHENTICATED_PROJECT_CREATE = "true";
+
+    try {
+        const baseUrl = `http://127.0.0.1:${server.address().port}/api/projects`;
+        const invalidIdentities = [
+            "legacy",
+            "missingUserId",
+            "missingEmployeeId",
+            "malformedEmployeeId",
+            "invalidRole"
+        ];
+
+        for (const identityName of invalidIdentities) {
+            const response = await fetch(baseUrl, {
+                headers: { "x-test-identity": identityName }
+            });
+
+            assert.equal(response.status, 401, `${identityName} must not authenticate`);
+            assert.equal((await response.json()).code, "UNAUTHENTICATED");
+        }
+
+        const legacyCreateResponse = await fetch(baseUrl, {
+            method: "POST",
+            headers: {
+                "content-type": "application/json",
+                "x-test-identity": "legacy"
+            },
+            body: JSON.stringify({ title: "Not authorized" })
+        });
+
+        assert.equal(legacyCreateResponse.status, 401);
+        assert.equal((await legacyCreateResponse.json()).code, "UNAUTHENTICATED");
+        assert.equal(databaseCalls, 0);
+    } finally {
+        await new Promise((resolve, reject) => {
+            server.close((error) => error ? reject(error) : resolve());
+        });
+
+        if (previousNodeEnv === undefined) {
+            delete process.env.NODE_ENV;
+        } else {
+            process.env.NODE_ENV = previousNodeEnv;
+        }
+        if (previousCreateBypass === undefined) {
+            delete process.env.ALLOW_UNAUTHENTICATED_PROJECT_CREATE;
+        } else {
+            process.env.ALLOW_UNAUTHENTICATED_PROJECT_CREATE = previousCreateBypass;
+        }
+    }
+});
+
+// Prove that a valid identity or body-supplied identity cannot authorize arbitrary manager assignment.
+test("denies project creation until creator roles and manager assignment are authorized", async () => {
+    const previousNodeEnv = process.env.NODE_ENV;
+    const previousCreateBypass = process.env.ALLOW_UNAUTHENTICATED_PROJECT_CREATE;
+    let databaseCalls = 0;
+    const app = createProjectRouteTestApp({
+        employee: {
+            findUnique: async () => {
+                databaseCalls += 1;
+                return null;
+            }
+        },
+        project: {
+            create: async () => {
+                databaseCalls += 1;
+                return {};
+            }
+        }
+    });
+    const server = await listenForProjectRouteTest(app);
+    const body = {
+        title: "Assignment policy test",
+        description: "The creator must not choose another manager without authorization.",
+        startDate: "2026-12-01T09:00:00.000Z",
+        deadline: "2027-03-31T17:00:00.000Z",
+        managerId: validProjectId,
+        userId: "body-supplied-user",
+        employeeId: validProjectId,
+        role: "ADMIN"
+    };
+
+    process.env.NODE_ENV = "production";
+    process.env.ALLOW_UNAUTHENTICATED_PROJECT_CREATE = "true";
+
+    try {
+        const baseUrl = `http://127.0.0.1:${server.address().port}/api/projects`;
+
+        for (const identityName of ["valid", "manager", "admin"]) {
+            const response = await fetch(baseUrl, {
+                method: "POST",
+                headers: {
+                    "content-type": "application/json",
+                    "x-test-identity": identityName
+                },
+                body: JSON.stringify(body)
+            });
+
+            assert.equal(response.status, 503, `${identityName} has no configured create policy`);
+            assert.equal(
+                (await response.json()).code,
+                "PROJECT_CREATE_AUTHORIZATION_NOT_CONFIGURED"
+            );
+        }
+
+        const forgedBodyIdentityResponse = await fetch(baseUrl, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(body)
+        });
+
+        assert.equal(forgedBodyIdentityResponse.status, 401);
+        assert.equal((await forgedBodyIdentityResponse.json()).code, "UNAUTHENTICATED");
+        assert.equal(databaseCalls, 0);
+    } finally {
+        await new Promise((resolve, reject) => {
+            server.close((error) => error ? reject(error) : resolve());
+        });
+
+        if (previousNodeEnv === undefined) {
+            delete process.env.NODE_ENV;
+        } else {
+            process.env.NODE_ENV = previousNodeEnv;
+        }
+        if (previousCreateBypass === undefined) {
+            delete process.env.ALLOW_UNAUTHENTICATED_PROJECT_CREATE;
+        } else {
+            process.env.ALLOW_UNAUTHENTICATED_PROJECT_CREATE = previousCreateBypass;
+        }
+    }
+});
+
+// Preserve the existing local escape hatch while ensuring it grants neither identity nor access to reads.
+test("keeps the explicit development bypass limited to unauthenticated project creation", async () => {
+    const previousNodeEnv = process.env.NODE_ENV;
+    const previousCreateBypass = process.env.ALLOW_UNAUTHENTICATED_PROJECT_CREATE;
+    const calls = [];
+    const app = createProjectRouteTestApp({
+        employee: {
+            findUnique: async ({ where }) => {
+                calls.push(["employee.findUnique", where.id]);
+                return {
+                    id: where.id,
+                    user: { role: "MANAGER", isActive: true }
+                };
+            }
+        },
+        project: {
+            create: async ({ data }) => {
+                calls.push(["project.create", data.managerId]);
+                return {
+                    id: "created-project",
+                    ...data,
+                    createdAt: new Date(),
+                    updatedAt: new Date()
+                };
+            }
+        }
+    });
+    const server = await listenForProjectRouteTest(app);
+
+    process.env.NODE_ENV = "development";
+    process.env.ALLOW_UNAUTHENTICATED_PROJECT_CREATE = "true";
+
+    try {
+        const baseUrl = `http://127.0.0.1:${server.address().port}/api/projects`;
+        const requestBody = {
+            title: "Development-only project",
+            description: "Exercise the existing local creation bypass.",
+            startDate: "2026-12-01T09:00:00.000Z",
+            deadline: "2027-03-31T17:00:00.000Z",
+            managerId: validProjectId
+        };
+        const listResponse = await fetch(baseUrl);
+        const authenticatedCreateResponse = await fetch(baseUrl, {
+            method: "POST",
+            headers: {
+                "content-type": "application/json",
+                "x-test-identity": "valid"
+            },
+            body: JSON.stringify(requestBody)
+        });
+        const bypassCreateResponse = await fetch(baseUrl, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(requestBody)
+        });
+
+        assert.equal(listResponse.status, 401);
+        assert.equal(authenticatedCreateResponse.status, 503);
+        assert.equal(
+            (await authenticatedCreateResponse.json()).code,
+            "PROJECT_CREATE_AUTHORIZATION_NOT_CONFIGURED"
+        );
+        assert.equal(bypassCreateResponse.status, 201);
+        assert.equal(calls.length, 2);
+        assert.deepEqual(calls, [
+            ["employee.findUnique", validProjectId],
+            ["project.create", validProjectId]
+        ]);
     } finally {
         await new Promise((resolve, reject) => {
             server.close((error) => error ? reject(error) : resolve());
