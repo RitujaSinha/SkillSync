@@ -6,11 +6,11 @@ import {
     projectSkillParamsSchema,
     updateProjectSchema,
     updateProjectSkillSchema
-} from "../validators/project.validator.js";
+} from "../../validators/project/project.validator.js";
 import {
     createProjectService,
     ProjectServiceError
-} from "../services/project.service.js";
+} from "../../services/project/project.service.js";
 
 /** Formats consistent SkillSync API errors without exposing internal error details. */
 function sendError(res, statusCode, code, message, errors) {
@@ -83,7 +83,7 @@ function sendProjectFailure(res, error, operation) {
             res,
             409,
             "PROJECT_SKILL_REFERENCE_CONFLICT",
-            "The project or skill reference changed before the requirement could be saved."
+            "The project or skill reference changed before the requirement could be saved."  
         );
     }
 

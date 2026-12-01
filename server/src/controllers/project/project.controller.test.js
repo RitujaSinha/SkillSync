@@ -11,8 +11,8 @@ import {
     updateProject,
     updateProjectSkill
 } from "./project.controller.js";
-import projectRouter from "../routes/project.routes.js";
-import { createProjectSkillSchema } from "../validators/project.validator.js";
+import projectRouter from "../../routes/project/project.routes.js";
+import { createProjectSkillSchema } from "../../validators/project/project.validator.js";
 
 const validProjectId = "c727c26e-9c70-4b99-99fd-d738a967f214";
 

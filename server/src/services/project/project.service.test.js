@@ -9,7 +9,7 @@ import {
     projectListQuerySchema,
     projectSkillParamsSchema,
     updateProjectSkillSchema
-} from "../validators/project.validator.js";
+} from "../../validators/project/project.validator.js";
 
 const projectInput = {
     title: "ResourceFlow rollout",

@@ -8,7 +8,7 @@ import {
     listProjects,
     updateProject,
     updateProjectSkill
-} from "../controllers/project.controller.js";
+} from "../../controllers/project/project.controller.js";
 
 const projectRouter = express.Router();
 
