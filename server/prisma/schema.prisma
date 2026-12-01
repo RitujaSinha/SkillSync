@@ -1,0 +1,249 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==========================================
+// 1. ENUMS (Shared Fixed Choices)
+// ==========================================
+
+enum Role {
+  ADMIN
+  MANAGER
+  EMPLOYEE
+}
+
+enum AvailabilityStatus {
+  AVAILABLE
+  PARTIALLY_ALLOCATED
+  FULLY_ALLOCATED
+  ON_LEAVE
+}
+
+enum ProficiencyLevel {
+  BEGINNER // Weight: 1
+  INTERMEDIATE // Weight: 2
+  ADVANCED // Weight: 3
+  EXPERT // Weight: 4
+}
+
+enum ProjectStatus {
+  PLANNING
+  IN_PROGRESS
+  AT_RISK
+  COMPLETED
+  ON_HOLD
+}
+
+enum Priority {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  REVIEW
+  DONE
+}
+
+// ==========================================
+// 2. AUTH, EMPLOYEES & SKILLS
+// ==========================================
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String
+  role         Role     @default(EMPLOYEE)
+  refreshToken String?
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  employee      Employee?
+  notifications Notification[]
+  auditLogs     AuditLog[]
+}
+
+model Employee {
+  id     String @id @default(uuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  fullName        String
+  designation     String
+  department      String
+  totalExperience Float              @default(0)
+  status          AvailabilityStatus @default(AVAILABLE)
+  currentWorkload Int                @default(0)
+  maxCapacity     Int                @default(100)
+
+  skills          EmployeeSkill[]
+  leaves          Leave[]
+  allocations     Allocation[]
+  assignedTasks   Task[]
+  managedProjects Project[]       @relation("ProjectManager")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status, department])
+  @@index([fullName])
+}
+
+model Skill {
+  id       String @id @default(uuid())
+  name     String @unique
+  category String
+
+  employees EmployeeSkill[]
+  projects  ProjectSkill[]
+}
+
+model EmployeeSkill {
+  id                String           @id @default(uuid())
+  employeeId        String
+  skillId           String
+  proficiency       ProficiencyLevel @default(INTERMEDIATE)
+  yearsOfExperience Float            @default(1.0)
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  skill    Skill    @relation(fields: [skillId], references: [id], onDelete: Cascade)
+
+  @@unique([employeeId, skillId])
+  @@index([skillId, proficiency])
+}
+
+model Leave {
+  id         String   @id @default(uuid())
+  employeeId String
+  employee   Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  startDate  DateTime
+  endDate    DateTime
+  reason     String?
+  isApproved Boolean  @default(true)
+
+  @@index([employeeId, startDate, endDate])
+}
+
+// ==========================================
+// 3. PROJECTS & DAG DEPENDENCIES
+// ==========================================
+
+model Project {
+  id          String        @id @default(uuid())
+  title       String
+  description String
+  status      ProjectStatus @default(PLANNING)
+  priority    Priority      @default(MEDIUM)
+  startDate   DateTime
+  deadline    DateTime
+  progress    Int           @default(0)
+
+  managerId String
+  manager   Employee @relation("ProjectManager", fields: [managerId], references: [id])
+
+  requiredSkills ProjectSkill[]
+  tasks          Task[]
+  allocations    Allocation[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model ProjectSkill {
+  id             String           @id @default(uuid())
+  projectId      String
+  skillId        String
+  minProficiency ProficiencyLevel @default(INTERMEDIATE)
+  requiredCount  Int              @default(1)
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  skill   Skill   @relation(fields: [skillId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, skillId])
+}
+
+model Task {
+  id        String  @id @default(uuid())
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  title          String
+  description    String?
+  status         TaskStatus @default(TODO)
+  estimatedHours Int        @default(8)
+  isCritical     Boolean    @default(false)
+
+  assigneeId String?
+  assignee   Employee? @relation(fields: [assigneeId], references: [id])
+
+  prerequisites TaskDependency[] @relation("DependentTask")
+  dependents    TaskDependency[] @relation("PrerequisiteTask")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model TaskDependency {
+  id                 String @id @default(uuid())
+  prerequisiteTaskId String
+  dependentTaskId    String
+
+  prerequisiteTask Task @relation("PrerequisiteTask", fields: [prerequisiteTaskId], references: [id], onDelete: Cascade)
+  dependentTask    Task @relation("DependentTask", fields: [dependentTaskId], references: [id], onDelete: Cascade)
+
+  @@unique([prerequisiteTaskId, dependentTaskId])
+}
+
+// ==========================================
+// 4. RESOURCE ALLOCATION
+// ==========================================
+
+model Allocation {
+  id                String   @id @default(uuid())
+  employeeId        String
+  projectId         String
+  allocationPercent Int
+  startDate         DateTime
+  endDate           DateTime
+  isActive          Boolean  @default(true)
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  project  Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([employeeId, startDate, endDate])
+}
+
+// ==========================================
+// 5. NOTIFICATIONS & AUDIT LOGS
+// ==========================================
+
+model Notification {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  message   String
+  type      String
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+}
+
+model AuditLog {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  action    String
+  entity    String
+  entityId  String
+  metadata  Json?
+  createdAt DateTime @default(now())
+}
