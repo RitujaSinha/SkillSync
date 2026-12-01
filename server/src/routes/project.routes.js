@@ -1,5 +1,9 @@
 import express from "express";
-import { createProject } from "../controllers/project.controller.js";
+import {
+    createProject,
+    getProjectById,
+    listProjects
+} from "../controllers/project.controller.js";
 
 const projectRouter = express.Router();
 
@@ -19,6 +23,25 @@ function requireProjectCreateAuthentication(req, res, next) {
     });
 }
 
+function requireProjectReadAuthorization(req, res) {
+    if (!req.user?.id) {
+        return res.status(401).json({
+            success: false,
+            code: "UNAUTHENTICATED",
+            message: "Authentication is required to view projects."
+        });
+    }
+
+    // Keep reads blocked until policy scopes findMany/count identically and authorizes individual projects.
+    return res.status(503).json({
+        success: false,
+        code: "PROJECT_VISIBILITY_NOT_CONFIGURED",
+        message: "Project retrieval is unavailable until project visibility authorization is configured."
+    });
+}
+
 projectRouter.post("/", requireProjectCreateAuthentication, createProject);
+projectRouter.get("/", requireProjectReadAuthorization, listProjects);
+projectRouter.get("/:id", requireProjectReadAuthorization, getProjectById);
 
 export default projectRouter;

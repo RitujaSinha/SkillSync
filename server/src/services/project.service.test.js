@@ -4,6 +4,10 @@ import {
     createProjectService,
     ProjectServiceError
 } from "./project.service.js";
+import {
+    projectIdParamsSchema,
+    projectListQuerySchema
+} from "../validators/project.validator.js";
 
 const projectInput = {
     title: "ResourceFlow rollout",
@@ -26,11 +30,20 @@ function createPrismaMock({
     manager = activeManager,
     findUniqueError,
     createError,
-    createdProject
+    createdProject,
+    projects = [],
+    total = 0,
+    findManyError,
+    countError,
+    projectById = null,
+    projectFindUniqueError
 } = {}) {
     const calls = {
         findUnique: [],
-        create: []
+        create: [],
+        findMany: [],
+        count: [],
+        projectFindUnique: []
     };
 
     return {
@@ -56,6 +69,33 @@ function createPrismaMock({
                     }
 
                     return createdProject;
+                },
+                async findMany(args) {
+                    calls.findMany.push(args);
+
+                    if (findManyError) {
+                        throw findManyError;
+                    }
+
+                    return projects;
+                },
+                async count(...args) {
+                    calls.count.push(args);
+
+                    if (countError) {
+                        throw countError;
+                    }
+
+                    return total;
+                },
+                async findUnique(args) {
+                    calls.projectFindUnique.push(args);
+
+                    if (projectFindUniqueError) {
+                        throw projectFindUniqueError;
+                    }
+
+                    return projectById;
                 }
             }
         }
@@ -130,6 +170,265 @@ test("rejects a manager employee that does not exist", async () => {
         }
     );
     assert.equal(calls.create.length, 0);
+});
+
+test("lists projects with pagination, stable sorting, and safe manager selection", async () => {
+    const listedProject = {
+        id: "c727c26e-9c70-4b99-99fd-d738a967f214",
+        title: "ResourceFlow rollout",
+        manager: {
+            id: projectInput.managerId,
+            fullName: "Alex Manager",
+            designation: "Project Manager"
+        }
+    };
+    const { prisma, calls } = createPrismaMock({
+        projects: [listedProject],
+        total: 42
+    });
+    const service = createProjectService(prisma);
+
+    const result = await service.listProjects({ page: 3, limit: 20 });
+
+    assert.deepEqual(result, {
+        projects: [listedProject],
+        pagination: {
+            page: 3,
+            limit: 20,
+            total: 42,
+            totalPages: 3
+        }
+    });
+    assert.deepEqual(calls.findMany, [{
+        skip: 40,
+        take: 20,
+        orderBy: [
+            { createdAt: "desc" },
+            { id: "desc" }
+        ],
+        select: {
+            id: true,
+            title: true,
+            description: true,
+            status: true,
+            priority: true,
+            startDate: true,
+            deadline: true,
+            progress: true,
+            managerId: true,
+            createdAt: true,
+            updatedAt: true,
+            manager: {
+                select: {
+                    id: true,
+                    fullName: true,
+                    designation: true
+                }
+            }
+        }
+    }]);
+    assert.equal(calls.count.length, 1);
+    assert.deepEqual(calls.count[0], []);
+});
+
+test("returns an empty project list with zeroed pagination metadata", async () => {
+    const { prisma, calls } = createPrismaMock();
+    const service = createProjectService(prisma);
+
+    const result = await service.listProjects({ page: 1, limit: 10 });
+
+    assert.deepEqual(result, {
+        projects: [],
+        pagination: {
+            page: 1,
+            limit: 10,
+            total: 0,
+            totalPages: 0
+        }
+    });
+    assert.equal(calls.findMany[0].skip, 0);
+    assert.equal(calls.findMany[0].take, 10);
+});
+
+test("returns an empty page beyond the available projects", async () => {
+    const { prisma } = createPrismaMock({ total: 3 });
+    const service = createProjectService(prisma);
+
+    const result = await service.listProjects({ page: 2, limit: 10 });
+
+    assert.deepEqual(result, {
+        projects: [],
+        pagination: {
+            page: 2,
+            limit: 10,
+            total: 3,
+            totalPages: 1
+        }
+    });
+});
+
+test("rejects offsets that exceed the supported range", async () => {
+    const { prisma, calls } = createPrismaMock();
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.listProjects({ page: 214748366, limit: 10 }),
+        (error) => {
+            assert.ok(error instanceof ProjectServiceError);
+            assert.equal(error.statusCode, 400);
+            assert.equal(error.code, "INVALID_PAGINATION");
+            return true;
+        }
+    );
+    assert.equal(calls.findMany.length, 0);
+    assert.equal(calls.count.length, 0);
+});
+
+test("retrieves a project by ID with safe manager fields selected", async () => {
+    const project = {
+        id: "c727c26e-9c70-4b99-99fd-d738a967f214",
+        manager: {
+            id: projectInput.managerId,
+            fullName: "Alex Manager",
+            designation: "Project Manager"
+        }
+    };
+    const { prisma, calls } = createPrismaMock({ projectById: project });
+    const service = createProjectService(prisma);
+
+    const result = await service.getProjectById(project.id);
+
+    assert.equal(result, project);
+    assert.deepEqual(calls.projectFindUnique, [{
+        where: { id: project.id },
+        select: {
+            id: true,
+            title: true,
+            description: true,
+            status: true,
+            priority: true,
+            startDate: true,
+            deadline: true,
+            progress: true,
+            managerId: true,
+            createdAt: true,
+            updatedAt: true,
+            manager: {
+                select: {
+                    id: true,
+                    fullName: true,
+                    designation: true
+                }
+            }
+        }
+    }]);
+});
+
+test("returns a project-not-found service error for an unknown ID", async () => {
+    const { prisma } = createPrismaMock({ projectById: null });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.getProjectById("c727c26e-9c70-4b99-99fd-d738a967f214"),
+        (error) => {
+            assert.ok(error instanceof ProjectServiceError);
+            assert.equal(error.statusCode, 404);
+            assert.equal(error.code, "PROJECT_NOT_FOUND");
+            return true;
+        }
+    );
+});
+
+test("propagates unexpected errors from project listing", async () => {
+    const databaseError = new Error("project query failed");
+    const { prisma } = createPrismaMock({ findManyError: databaseError });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.listProjects({ page: 1, limit: 10 }),
+        (error) => error === databaseError
+    );
+});
+
+test("propagates failures from the project count query", async () => {
+    const databaseError = new Error("project count failed");
+    const { prisma, calls } = createPrismaMock({ countError: databaseError });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.listProjects({ page: 1, limit: 10 }),
+        (error) => error === databaseError
+    );
+    assert.equal(calls.findMany.length, 1);
+    assert.equal(calls.count.length, 1);
+});
+
+test("propagates unexpected errors from project lookup", async () => {
+    const databaseError = new Error("project lookup failed");
+    const { prisma } = createPrismaMock({
+        projectFindUniqueError: databaseError
+    });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.getProjectById("c727c26e-9c70-4b99-99fd-d738a967f214"),
+        (error) => error === databaseError
+    );
+});
+
+test("validates and converts pagination query values with defaults", () => {
+    assert.deepEqual(projectListQuerySchema.parse({}), {
+        page: 1,
+        limit: 10
+    });
+    assert.deepEqual(projectListQuerySchema.parse({
+        page: "3",
+        limit: "25"
+    }), {
+        page: 3,
+        limit: 25
+    });
+});
+
+test("rejects invalid pagination values and limits above 100", () => {
+    for (const page of ["0", "-1", "1.5", "one", "9007199254740992"]) {
+        assert.equal(
+            projectListQuerySchema.safeParse({ page, limit: "10" }).success,
+            false,
+            `expected page ${page} to be rejected`
+        );
+    }
+
+    for (const limit of ["0", "-1", "1.5", "101"]) {
+        assert.equal(
+            projectListQuerySchema.safeParse({ page: "1", limit }).success,
+            false,
+            `expected limit ${limit} to be rejected`
+        );
+    }
+});
+
+test("rejects pagination offsets that exceed the safe integer range", () => {
+    assert.equal(
+        projectListQuerySchema.safeParse({
+            page: "9007199254740991",
+            limit: "100"
+        }).success,
+        false
+    );
+});
+
+test("validates project ID parameters as UUIDs", () => {
+    assert.equal(
+        projectIdParamsSchema.safeParse({
+            id: "c727c26e-9c70-4b99-99fd-d738a967f214"
+        }).success,
+        true
+    );
+    assert.equal(
+        projectIdParamsSchema.safeParse({ id: "not-a-uuid" }).success,
+        false
+    );
 });
 
 test("rejects an employee whose User role is not MANAGER", async () => {

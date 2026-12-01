@@ -1,4 +1,8 @@
-import { createProjectSchema } from "../validators/project.validator.js";
+import {
+    createProjectSchema,
+    projectIdParamsSchema,
+    projectListQuerySchema
+} from "../validators/project.validator.js";
 import {
     createProjectService,
     ProjectServiceError
@@ -14,35 +18,98 @@ function sendError(res, statusCode, code, message, errors) {
     return res.status(statusCode).json(response);
 }
 
-function getProjectService(prisma) {
-    if (
-        !prisma
-        || typeof prisma.employee?.findUnique !== "function"
-        || typeof prisma.project?.create !== "function"
-    ) {
+function getProjectService(prisma, requiredMethods) {
+    if (!prisma) {
+        return null;
+    }
+
+    const hasRequiredMethods = requiredMethods.every(([model, method]) => (
+        typeof prisma[model]?.[method] === "function"
+    ));
+
+    if (!hasRequiredMethods) {
         return null;
     }
 
     return createProjectService(prisma);
 }
 
+function sendValidationError(
+    res,
+    error,
+    message = "The request details are invalid."
+) {
+    return sendError(
+        res,
+        400,
+        "VALIDATION_ERROR",
+        message,
+        error.issues.map((issue) => ({
+            field: issue.path.length > 0 ? issue.path.join(".") : "_request",
+            message: issue.message
+        }))
+    );
+}
+
+function sendProjectFailure(res, error, operation) {
+    if (error instanceof ProjectServiceError) {
+        return sendError(
+            res,
+            error.statusCode,
+            error.code,
+            error.message
+        );
+    }
+
+    if (error?.code === "P2003") {
+        return sendError(
+            res,
+            409,
+            "MANAGER_REFERENCE_CONFLICT",
+            "The manager could not be assigned to this project."
+        );
+    }
+
+    if (["P1001", "P1002", "P1008", "P2024"].includes(error?.code)) {
+        return sendError(
+            res,
+            503,
+            "DATABASE_UNAVAILABLE",
+            operation === "creation"
+                ? "Project creation is temporarily unavailable."
+                : "Project data is temporarily unavailable."
+        );
+    }
+
+    console.error(
+        operation === "creation"
+            ? "Project creation failed:"
+            : "Project request failed:",
+        error
+    );
+    return sendError(
+        res,
+        500,
+        "INTERNAL_SERVER_ERROR",
+        "An unexpected error occurred."
+    );
+}
+
 export async function createProject(req, res) {
     const validation = createProjectSchema.safeParse(req.body);
 
     if (!validation.success) {
-        return sendError(
+        return sendValidationError(
             res,
-            400,
-            "VALIDATION_ERROR",
-            "The project details are invalid.",
-            validation.error.issues.map((issue) => ({
-                field: issue.path.length > 0 ? issue.path.join(".") : "_request",
-                message: issue.message
-            }))
+            validation.error,
+            "The project details are invalid."
         );
     }
 
-    const service = getProjectService(req.app.locals.prisma);
+    const service = getProjectService(req.app.locals.prisma, [
+        ["employee", "findUnique"],
+        ["project", "create"]
+    ]);
 
     if (!service) {
         return sendError(
@@ -62,39 +129,71 @@ export async function createProject(req, res) {
             data: { project }
         });
     } catch (error) {
-        if (error instanceof ProjectServiceError) {
-            return sendError(
-                res,
-                error.statusCode,
-                error.code,
-                error.message
-            );
-        }
+        return sendProjectFailure(res, error, "creation");
+    }
+}
 
-        if (error?.code === "P2003") {
-            return sendError(
-                res,
-                409,
-                "MANAGER_REFERENCE_CONFLICT",
-                "The manager could not be assigned to this project."
-            );
-        }
+export async function listProjects(req, res) {
+    const validation = projectListQuerySchema.safeParse(req.query);
 
-        if (["P1001", "P1002", "P1008", "P2024"].includes(error?.code)) {
-            return sendError(
-                res,
-                503,
-                "DATABASE_UNAVAILABLE",
-                "Project creation is temporarily unavailable."
-            );
-        }
+    if (!validation.success) {
+        return sendValidationError(res, validation.error);
+    }
 
-        console.error("Project creation failed:", error);
+    const service = getProjectService(req.app.locals.prisma, [
+        ["project", "findMany"],
+        ["project", "count"]
+    ]);
+
+    if (!service) {
         return sendError(
             res,
-            500,
-            "INTERNAL_SERVER_ERROR",
-            "An unexpected error occurred."
+            503,
+            "PRISMA_CLIENT_UNAVAILABLE",
+            "Project data is temporarily unavailable."
         );
+    }
+
+    try {
+        const result = await service.listProjects(validation.data);
+
+        return res.status(200).json({
+            success: true,
+            data: result
+        });
+    } catch (error) {
+        return sendProjectFailure(res, error, "retrieval");
+    }
+}
+
+export async function getProjectById(req, res) {
+    const validation = projectIdParamsSchema.safeParse(req.params);
+
+    if (!validation.success) {
+        return sendValidationError(res, validation.error);
+    }
+
+    const service = getProjectService(req.app.locals.prisma, [
+        ["project", "findUnique"]
+    ]);
+
+    if (!service) {
+        return sendError(
+            res,
+            503,
+            "PRISMA_CLIENT_UNAVAILABLE",
+            "Project data is temporarily unavailable."
+        );
+    }
+
+    try {
+        const project = await service.getProjectById(validation.data.id);
+
+        return res.status(200).json({
+            success: true,
+            data: { project }
+        });
+    } catch (error) {
+        return sendProjectFailure(res, error, "retrieval");
     }
 }

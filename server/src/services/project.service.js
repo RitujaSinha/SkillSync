@@ -7,6 +7,29 @@ export class ProjectServiceError extends Error {
     }
 }
 
+const MAX_SUPPORTED_OFFSET = 2_147_483_647;
+
+const projectReadSelection = {
+    id: true,
+    title: true,
+    description: true,
+    status: true,
+    priority: true,
+    startDate: true,
+    deadline: true,
+    progress: true,
+    managerId: true,
+    createdAt: true,
+    updatedAt: true,
+    manager: {
+        select: {
+            id: true,
+            fullName: true,
+            designation: true
+        }
+    }
+};
+
 export function createProjectService(prisma) {
     return {
         async createProject(projectInput) {
@@ -64,6 +87,59 @@ export function createProjectService(prisma) {
                     updatedAt: true
                 }
             });
+        },
+
+        async listProjects({ page, limit }) {
+            const skip = (page - 1) * limit;
+
+            if (!Number.isSafeInteger(skip) || skip > MAX_SUPPORTED_OFFSET) {
+                throw new ProjectServiceError(
+                    "The requested page offset is not supported.",
+                    400,
+                    "INVALID_PAGINATION"
+                );
+            }
+
+            // Separate queries may observe different snapshots while projects are changing.
+            const [projects, total] = await Promise.all([
+                prisma.project.findMany({
+                    skip,
+                    take: limit,
+                    orderBy: [
+                        { createdAt: "desc" },
+                        { id: "desc" }
+                    ],
+                    select: projectReadSelection
+                }),
+                prisma.project.count()
+            ]);
+
+            return {
+                projects,
+                pagination: {
+                    page,
+                    limit,
+                    total,
+                    totalPages: Math.ceil(total / limit)
+                }
+            };
+        },
+
+        async getProjectById(id) {
+            const project = await prisma.project.findUnique({
+                where: { id },
+                select: projectReadSelection
+            });
+
+            if (!project) {
+                throw new ProjectServiceError(
+                    "The specified project was not found.",
+                    404,
+                    "PROJECT_NOT_FOUND"
+                );
+            }
+
+            return project;
         }
     };
 }

@@ -26,3 +26,29 @@ export const createProjectSchema = z.object({
         message: "Deadline must not precede startDate."
     }
 );
+
+const positiveIntegerQuery = z.string()
+    .regex(/^\d+$/, "Must be a positive whole number.")
+    .transform(Number)
+    .pipe(z.number().int().min(1).safe());
+
+export const projectListQuerySchema = z.object({
+    page: positiveIntegerQuery.optional().transform((value) => value ?? 1),
+    limit: positiveIntegerQuery.optional()
+        .transform((value) => value ?? 10)
+        .pipe(z.number().max(100, "Limit must be at most 100."))
+}).strict().superRefine(({ page, limit }, context) => {
+    const skip = (page - 1) * limit;
+
+    if (!Number.isSafeInteger(skip)) {
+        context.addIssue({
+            code: "custom",
+            path: ["page"],
+            message: "The requested page offset is too large."
+        });
+    }
+});
+
+export const projectIdParamsSchema = z.object({
+    id: z.uuid()
+}).strict();
