@@ -5,8 +5,8 @@ import {
   updateEmployee,
   upsertEmployeeSkill,
   removeEmployeeSkill,
-} from "../controllers/employee.controller.js";
-import { verifyJWT } from "../middleware/auth.middleware.js";
+} from "../../controllers/employee.controller.js";
+import { verifyJWT } from "../../middleware/auth.middleware.js";
 
 const router = express.Router();
 
