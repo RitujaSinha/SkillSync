@@ -165,6 +165,69 @@ function createDeletePrismaMock({
     return { prisma, calls, transactionClient };
 }
 
+function createProjectSkillPrismaMock({
+    projectExists = true,
+    skillExists = true,
+    projectError,
+    skillError,
+    createError,
+    requirement = {
+        id: "project-skill-id",
+        projectId: "project-id",
+        skillId: "skill-id",
+        minProficiency: "INTERMEDIATE",
+        requiredCount: 1,
+        skill: {
+            id: "skill-id",
+            name: "PostgreSQL",
+            category: "Database"
+        }
+    }
+} = {}) {
+    const calls = {
+        projectFindUnique: [],
+        skillFindUnique: [],
+        create: []
+    };
+    const prisma = {
+        project: {
+            async findUnique(args) {
+                calls.projectFindUnique.push(args);
+
+                if (projectError) {
+                    throw projectError;
+                }
+
+                return projectExists ? { id: args.where.id } : null;
+            }
+        },
+        skill: {
+            async findUnique(args) {
+                calls.skillFindUnique.push(args);
+
+                if (skillError) {
+                    throw skillError;
+                }
+
+                return skillExists ? { id: args.where.id } : null;
+            }
+        },
+        projectSkill: {
+            async create(args) {
+                calls.create.push(args);
+
+                if (createError) {
+                    throw createError;
+                }
+
+                return requirement;
+            }
+        }
+    };
+
+    return { prisma, calls };
+}
+
 test("creates a project with controlled fields and returns selected fields", async () => {
     const createdProject = {
         id: "c727c26e-9c70-4b99-99fd-d738a967f214",
@@ -700,6 +763,161 @@ test("propagates unexpected project deletion errors", async () => {
 
     await assert.rejects(
         service.deleteProject("project-id"),
+        (error) => error === databaseError
+    );
+});
+
+test("adds a project skill requirement with allowlisted fields and safe skill selection", async () => {
+    const { prisma, calls } = createProjectSkillPrismaMock();
+    const service = createProjectService(prisma);
+
+    const requirement = await service.addProjectSkill("project-id", {
+        skillId: "skill-id",
+        minProficiency: "INTERMEDIATE",
+        requiredCount: 1,
+        projectId: "untrusted-project-id",
+        passwordHash: "must-not-be-used"
+    });
+
+    assert.deepEqual(requirement.skill, {
+        id: "skill-id",
+        name: "PostgreSQL",
+        category: "Database"
+    });
+    assert.deepEqual(calls.projectFindUnique, [{
+        where: { id: "project-id" },
+        select: { id: true }
+    }]);
+    assert.deepEqual(calls.skillFindUnique, [{
+        where: { id: "skill-id" },
+        select: { id: true }
+    }]);
+    assert.deepEqual(calls.create, [{
+        data: {
+            projectId: "project-id",
+            skillId: "skill-id",
+            minProficiency: "INTERMEDIATE",
+            requiredCount: 1
+        },
+        select: {
+            id: true,
+            projectId: true,
+            skillId: true,
+            minProficiency: true,
+            requiredCount: true,
+            skill: {
+                select: {
+                    id: true,
+                    name: true,
+                    category: true
+                }
+            }
+        }
+    }]);
+});
+
+test("does not create a skill requirement when the project does not exist", async () => {
+    const { prisma, calls } = createProjectSkillPrismaMock({
+        projectExists: false
+    });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.addProjectSkill("missing-project", {
+            skillId: "skill-id",
+            minProficiency: "INTERMEDIATE",
+            requiredCount: 1
+        }),
+        (error) => {
+            assert.ok(error instanceof ProjectServiceError);
+            assert.equal(error.statusCode, 404);
+            assert.equal(error.code, "PROJECT_NOT_FOUND");
+            return true;
+        }
+    );
+    assert.equal(calls.skillFindUnique.length, 0);
+    assert.equal(calls.create.length, 0);
+});
+
+test("does not create a skill requirement when the skill does not exist", async () => {
+    const { prisma, calls } = createProjectSkillPrismaMock({
+        skillExists: false
+    });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.addProjectSkill("project-id", {
+            skillId: "missing-skill",
+            minProficiency: "INTERMEDIATE",
+            requiredCount: 1
+        }),
+        (error) => {
+            assert.ok(error instanceof ProjectServiceError);
+            assert.equal(error.statusCode, 404);
+            assert.equal(error.code, "SKILL_NOT_FOUND");
+            return true;
+        }
+    );
+    assert.equal(calls.create.length, 0);
+});
+
+test("maps Prisma P2002 to a duplicate project skill requirement conflict", async () => {
+    const { prisma } = createProjectSkillPrismaMock({
+        createError: Object.assign(new Error("unique constraint"), {
+            code: "P2002"
+        })
+    });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.addProjectSkill("project-id", {
+            skillId: "skill-id",
+            minProficiency: "INTERMEDIATE",
+            requiredCount: 1
+        }),
+        (error) => {
+            assert.ok(error instanceof ProjectServiceError);
+            assert.equal(error.statusCode, 409);
+            assert.equal(error.code, "PROJECT_SKILL_ALREADY_EXISTS");
+            return true;
+        }
+    );
+});
+
+test("maps Prisma P2003 to a project skill reference conflict", async () => {
+    const { prisma } = createProjectSkillPrismaMock({
+        createError: Object.assign(new Error("foreign key conflict"), {
+            code: "P2003"
+        })
+    });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.addProjectSkill("project-id", {
+            skillId: "skill-id",
+            minProficiency: "INTERMEDIATE",
+            requiredCount: 1
+        }),
+        (error) => {
+            assert.ok(error instanceof ProjectServiceError);
+            assert.equal(error.statusCode, 409);
+            assert.equal(error.code, "PROJECT_SKILL_REFERENCE_CONFLICT");
+            return true;
+        }
+    );
+});
+
+test("propagates unexpected errors while adding project skill requirements", async () => {
+    const databaseError = new Error("project skill insertion failed");
+    const { prisma } = createProjectSkillPrismaMock({ createError: databaseError });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.addProjectSkill("project-id", {
+            skillId: "skill-id",
+            minProficiency: "ADVANCED",
+            requiredCount: 2
+        }),
         (error) => error === databaseError
     );
 });

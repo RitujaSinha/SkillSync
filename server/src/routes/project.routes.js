@@ -1,6 +1,7 @@
 import express from "express";
 import {
     createProject,
+    addProjectSkill,
     deleteProject,
     getProjectById,
     listProjects,
@@ -76,7 +77,24 @@ function requireProjectDeleteAuthorization(req, res) {
     });
 }
 
+function requireProjectSkillWriteAuthorization(req, res) {
+    if (!req.user?.id) {
+        return res.status(401).json({
+            success: false,
+            code: "UNAUTHENTICATED",
+            message: "Authentication is required to modify project skill requirements."
+        });
+    }
+
+    return res.status(503).json({
+        success: false,
+        code: "PROJECT_SKILL_AUTHORIZATION_NOT_CONFIGURED",
+        message: "Project skill requirements are unavailable until project-specific authorization is configured."
+    });
+}
+
 projectRouter.post("/", requireProjectCreateAuthentication, createProject);
+projectRouter.post("/:id/skills", requireProjectSkillWriteAuthorization, addProjectSkill);
 projectRouter.get("/", requireProjectReadAuthorization, listProjects);
 projectRouter.get("/:id", requireProjectReadAuthorization, getProjectById);
 projectRouter.patch("/:id", requireProjectUpdateAuthorization, updateProject);

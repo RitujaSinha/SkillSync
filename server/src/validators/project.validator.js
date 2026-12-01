@@ -69,3 +69,18 @@ export const updateProjectSchema = z.object({
         message: "At least one updatable field is required."
     }
 );
+
+export const createProjectSkillSchema = z.object({
+    skillId: z.uuid(),
+    minProficiency: z.enum([
+        "BEGINNER",
+        "INTERMEDIATE",
+        "ADVANCED",
+        "EXPERT"
+    ]).default("INTERMEDIATE"),
+    requiredCount: z.number()
+        .int()
+        .min(1)
+        .max(2_147_483_647)
+        .default(1)
+}).strict();

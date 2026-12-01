@@ -1,5 +1,6 @@
 import {
     createProjectSchema,
+    createProjectSkillSchema,
     projectIdParamsSchema,
     projectListQuerySchema,
     updateProjectSchema
@@ -59,6 +60,24 @@ function sendProjectFailure(res, error, operation) {
             error.statusCode,
             error.code,
             error.message
+        );
+    }
+
+    if (error?.code === "P2002" && operation === "skillAddition") {
+        return sendError(
+            res,
+            409,
+            "PROJECT_SKILL_ALREADY_EXISTS",
+            "This skill is already required by the project."
+        );
+    }
+
+    if (error?.code === "P2003" && operation === "skillAddition") {
+        return sendError(
+            res,
+            409,
+            "PROJECT_SKILL_REFERENCE_CONFLICT",
+            "The project or skill reference changed before the requirement could be saved."
         );
     }
 
@@ -285,5 +304,49 @@ export async function deleteProject(req, res) {
         return res.status(204).end();
     } catch (error) {
         return sendProjectFailure(res, error, "deletion");
+    }
+}
+
+export async function addProjectSkill(req, res) {
+    const paramsValidation = projectIdParamsSchema.safeParse(req.params);
+
+    if (!paramsValidation.success) {
+        return sendValidationError(res, paramsValidation.error);
+    }
+
+    const bodyValidation = createProjectSkillSchema.safeParse(req.body);
+
+    if (!bodyValidation.success) {
+        return sendValidationError(res, bodyValidation.error);
+    }
+
+    const service = getProjectService(req.app.locals.prisma, [
+        ["project", "findUnique"],
+        ["skill", "findUnique"],
+        ["projectSkill", "create"]
+    ]);
+
+    if (!service) {
+        return sendError(
+            res,
+            503,
+            "PRISMA_CLIENT_UNAVAILABLE",
+            "Project skill requirements are temporarily unavailable."
+        );
+    }
+
+    try {
+        const requirement = await service.addProjectSkill(
+            paramsValidation.data.id,
+            bodyValidation.data
+        );
+
+        return res.status(201).json({
+            success: true,
+            message: "Project skill requirement added successfully.",
+            data: { requirement }
+        });
+    } catch (error) {
+        return sendProjectFailure(res, error, "skillAddition");
     }
 }

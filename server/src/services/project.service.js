@@ -243,6 +243,79 @@ export function createProjectService(prisma) {
 
                 throw error;
             }
+        },
+
+        // Foreign keys and the composite unique constraint protect races with project or skill deletion.
+        async addProjectSkill(projectId, requirementData) {
+            const project = await prisma.project.findUnique({
+                where: { id: projectId },
+                select: { id: true }
+            });
+
+            if (!project) {
+                throw new ProjectServiceError(
+                    "The specified project was not found.",
+                    404,
+                    "PROJECT_NOT_FOUND"
+                );
+            }
+
+            const skill = await prisma.skill.findUnique({
+                where: { id: requirementData.skillId },
+                select: { id: true }
+            });
+
+            if (!skill) {
+                throw new ProjectServiceError(
+                    "The specified skill was not found.",
+                    404,
+                    "SKILL_NOT_FOUND"
+                );
+            }
+
+            try {
+                return await prisma.projectSkill.create({
+                    data: {
+                        projectId,
+                        skillId: requirementData.skillId,
+                        minProficiency: requirementData.minProficiency,
+                        requiredCount: requirementData.requiredCount
+                    },
+                    select: {
+                        id: true,
+                        projectId: true,
+                        skillId: true,
+                        minProficiency: true,
+                        requiredCount: true,
+                        skill: {
+                            select: {
+                                id: true,
+                                name: true,
+                                category: true
+                            }
+                        }
+                    }
+                });
+            } catch (error) {
+                if (error?.code === "P2002") {
+                    throw new ProjectServiceError(
+                        "This skill is already required by the project.",
+                        409,
+                        "PROJECT_SKILL_ALREADY_EXISTS"
+                    );
+                }
+
+                if (error?.code === "P2003") {
+                    // A concurrent project or skill deletion can invalidate the earlier existence checks.
+                    throw new ProjectServiceError(
+                        "The project or skill reference changed before the requirement could be saved.",
+                        409,
+                        "PROJECT_SKILL_REFERENCE_CONFLICT"
+                    );
+                }
+
+                throw error;
+            }
         }
     };
 }
