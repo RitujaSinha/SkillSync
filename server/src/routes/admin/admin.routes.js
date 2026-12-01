@@ -1,9 +1,12 @@
 import express from "express";
-
-import { getOverview } from "../controllers/analytics.controller.js";
+import {
+    getUsers,
+    getOverview
+} from "../../controllers/admin/admin.controller.js";
 
 const router = express.Router();
 
+router.get("/users", getUsers);
 router.get("/overview", getOverview);
 
 export default router;
