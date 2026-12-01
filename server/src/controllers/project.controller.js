@@ -3,13 +3,16 @@ import {
     createProjectSkillSchema,
     projectIdParamsSchema,
     projectListQuerySchema,
-    updateProjectSchema
+    projectSkillParamsSchema,
+    updateProjectSchema,
+    updateProjectSkillSchema
 } from "../validators/project.validator.js";
 import {
     createProjectService,
     ProjectServiceError
 } from "../services/project.service.js";
 
+/** Formats consistent SkillSync API errors without exposing internal error details. */
 function sendError(res, statusCode, code, message, errors) {
     const response = { success: false, code, message };
 
@@ -20,6 +23,7 @@ function sendError(res, statusCode, code, message, errors) {
     return res.status(statusCode).json(response);
 }
 
+/** Creates the SkillSync service only when this operation's injected Prisma methods are available. */
 function getProjectService(prisma, requiredMethods) {
     if (!prisma) {
         return null;
@@ -36,6 +40,7 @@ function getProjectService(prisma, requiredMethods) {
     return createProjectService(prisma);
 }
 
+/** Converts Zod issues into SkillSync's stable field/message validation response. */
 function sendValidationError(
     res,
     error,
@@ -53,6 +58,7 @@ function sendValidationError(
     );
 }
 
+/** Maps known SkillSync service and Prisma failures; unexpected errors receive a safe 500 response. */
 function sendProjectFailure(res, error, operation) {
     if (error instanceof ProjectServiceError) {
         return sendError(
@@ -90,7 +96,7 @@ function sendProjectFailure(res, error, operation) {
         );
     }
 
-    if (error?.code === "P2003") {
+    if (error?.code === "P2003" && operation === "creation") {
         return sendError(
             res,
             409,
@@ -133,6 +139,7 @@ function sendProjectFailure(res, error, operation) {
     );
 }
 
+/** Validates the request and delegates SkillSync project creation to the injected service. */
 export async function createProject(req, res) {
     const validation = createProjectSchema.safeParse(req.body);
 
@@ -171,6 +178,7 @@ export async function createProject(req, res) {
     }
 }
 
+/** Validates pagination and returns SkillSync's project list and metadata. */
 export async function listProjects(req, res) {
     const validation = projectListQuerySchema.safeParse(req.query);
 
@@ -204,6 +212,7 @@ export async function listProjects(req, res) {
     }
 }
 
+/** Validates the SkillSync project UUID and returns its safe detail representation. */
 export async function getProjectById(req, res) {
     const validation = projectIdParamsSchema.safeParse(req.params);
 
@@ -236,6 +245,7 @@ export async function getProjectById(req, res) {
     }
 }
 
+/** Validates and applies a partial title/description change to a SkillSync project. */
 export async function updateProject(req, res) {
     const paramsValidation = projectIdParamsSchema.safeParse(req.params);
 
@@ -278,6 +288,7 @@ export async function updateProject(req, res) {
     }
 }
 
+/** Checks SkillSync deletion dependencies and returns an empty 204 after permitted deletion. */
 export async function deleteProject(req, res) {
     const validation = projectIdParamsSchema.safeParse(req.params);
 
@@ -307,6 +318,7 @@ export async function deleteProject(req, res) {
     }
 }
 
+/** Validates creation input and delegates SkillSync requirement creation to the injected service. */
 export async function addProjectSkill(req, res) {
     const paramsValidation = projectIdParamsSchema.safeParse(req.params);
 
@@ -351,6 +363,7 @@ export async function addProjectSkill(req, res) {
     }
 }
 
+/** Validates the project UUID and returns only that SkillSync project's requirements. */
 export async function listProjectSkills(req, res) {
     const validation = projectIdParamsSchema.safeParse(req.params);
 
@@ -381,5 +394,53 @@ export async function listProjectSkills(req, res) {
         });
     } catch (error) {
         return sendProjectFailure(res, error, "skillRetrieval");
+    }
+}
+
+/**
+ * Validates SkillSync's compound URL key and partial body, then calls the injected Prisma service.
+ * The write authorization guard runs at the route; this controller still checks its exact dependency.
+ */
+export async function updateProjectSkill(req, res) {
+    const paramsValidation = projectSkillParamsSchema.safeParse(req.params);
+
+    if (!paramsValidation.success) {
+        return sendValidationError(res, paramsValidation.error);
+    }
+
+    const bodyValidation = updateProjectSkillSchema.safeParse(req.body);
+
+    if (!bodyValidation.success) {
+        return sendValidationError(res, bodyValidation.error);
+    }
+
+    const service = getProjectService(req.app.locals.prisma, [
+        ["projectSkill", "update"]
+    ]);
+
+    if (!service) {
+        return sendError(
+            res,
+            503,
+            "PRISMA_CLIENT_UNAVAILABLE",
+            "Project skill requirements are temporarily unavailable."
+        );
+    }
+
+    try {
+        // Await SkillSync's service here so errors reach the structured response handler.
+        const requirement = await service.updateProjectSkill(
+            paramsValidation.data.id,
+            paramsValidation.data.skillId,
+            bodyValidation.data
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: "Project skill requirement updated successfully.",
+            data: { requirement }
+        });
+    } catch (error) {
+        return sendProjectFailure(res, error, "skillUpdate");
     }
 }

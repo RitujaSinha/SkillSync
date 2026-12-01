@@ -6,7 +6,9 @@ import {
 } from "./project.service.js";
 import {
     projectIdParamsSchema,
-    projectListQuerySchema
+    projectListQuerySchema,
+    projectSkillParamsSchema,
+    updateProjectSkillSchema
 } from "../validators/project.validator.js";
 
 const projectInput = {
@@ -26,6 +28,7 @@ const activeManager = {
     }
 };
 
+/** Captures Prisma arguments and failures for SkillSync project service behavior. */
 function createPrismaMock({
     manager = activeManager,
     findUniqueError,
@@ -114,6 +117,7 @@ function createPrismaMock({
     };
 }
 
+/** Simulates a Prisma transaction so SkillSync deletion checks can be tested without a database. */
 function createDeletePrismaMock({
     project = {
         id: "project-id",
@@ -165,12 +169,15 @@ function createDeletePrismaMock({
     return { prisma, calls, transactionClient };
 }
 
+/** Captures SkillSync project-skill operations and lets tests inject database failures. */
 function createProjectSkillPrismaMock({
     projectExists = true,
     skillExists = true,
     projectError,
     skillError,
     createError,
+    updateError,
+    updatedRequirement,
     requirements = [],
     requirementFindManyError,
     requirement = {
@@ -190,6 +197,7 @@ function createProjectSkillPrismaMock({
         projectFindUnique: [],
         skillFindUnique: [],
         create: [],
+        update: [],
         requirementFindMany: []
     };
     const prisma = {
@@ -225,6 +233,15 @@ function createProjectSkillPrismaMock({
 
                 return requirement;
             },
+            async update(args) {
+                calls.update.push(args);
+
+                if (updateError) {
+                    throw updateError;
+                }
+
+                return updatedRequirement ?? requirement;
+            },
             async findMany(args) {
                 calls.requirementFindMany.push(args);
 
@@ -240,6 +257,7 @@ function createProjectSkillPrismaMock({
     return { prisma, calls };
 }
 
+// SkillSync creation tests protect manager checks, fixed initial state, and explicitly selected fields.
 test("creates a project with controlled fields and returns selected fields", async () => {
     const createdProject = {
         id: "c727c26e-9c70-4b99-99fd-d738a967f214",
@@ -310,6 +328,7 @@ test("rejects a manager employee that does not exist", async () => {
     assert.equal(calls.create.length, 0);
 });
 
+// SkillSync listing tests cover offsets, deterministic order, safe manager fields, and count behavior.
 test("lists projects with pagination, stable sorting, and safe manager selection", async () => {
     const listedProject = {
         id: "c727c26e-9c70-4b99-99fd-d738a967f214",
@@ -514,6 +533,7 @@ test("propagates unexpected errors from project lookup", async () => {
     );
 });
 
+// SkillSync project-update tests ensure omitted title/description fields are never overwritten.
 test("updates only the title and preserves unspecified fields", async () => {
     const updatedProject = { id: "project-id", title: "Revised title" };
     const { prisma, calls } = createPrismaMock({ updatedProject });
@@ -620,6 +640,7 @@ test("propagates unexpected project update database errors", async () => {
     );
 });
 
+// SkillSync deletion tests verify transaction checks, error mapping, and that blocked rows remain untouched.
 test("deletes a project without related records in a Serializable transaction", async () => {
     const { prisma, calls, transactionClient } = createDeletePrismaMock();
     const service = createProjectService(prisma);
@@ -665,6 +686,7 @@ test("does not delete a project that does not exist", async () => {
     assert.equal(calls.delete.length, 0);
 });
 
+/** Reuses one assertion to prove every blocked SkillSync dependency prevents deletion. */
 async function assertProjectDependencyBlocksDeletion(dependencies) {
     const { prisma, calls } = createDeletePrismaMock({
         project: {
@@ -779,6 +801,7 @@ test("propagates unexpected project deletion errors", async () => {
     );
 });
 
+// SkillSync skill-requirement creation tests protect reference checks and duplicate conflict handling.
 test("adds a project skill requirement with allowlisted fields and safe skill selection", async () => {
     const { prisma, calls } = createProjectSkillPrismaMock();
     const service = createProjectService(prisma);
@@ -934,6 +957,123 @@ test("propagates unexpected errors while adding project skill requirements", asy
     );
 });
 
+// This guards SkillSync's compound key, safe response selection, and service-level allowlist.
+test("updates both SkillSync requirement fields using the compound selector", async () => {
+    const updatedRequirement = {
+        id: "project-skill-id",
+        projectId: "project-id",
+        skillId: "skill-id",
+        minProficiency: "ADVANCED",
+        requiredCount: 3,
+        skill: {
+            id: "skill-id",
+            name: "PostgreSQL",
+            category: "Database"
+        }
+    };
+    const { prisma, calls } = createProjectSkillPrismaMock({
+        updatedRequirement
+    });
+    const service = createProjectService(prisma);
+
+    const result = await service.updateProjectSkill(
+        "project-id",
+        "skill-id",
+        {
+            minProficiency: "ADVANCED",
+            requiredCount: 3,
+            id: "untrusted-id",
+            projectId: "untrusted-project",
+            skillId: "untrusted-skill",
+            createdAt: "untrusted-date"
+        }
+    );
+
+    assert.equal(result, updatedRequirement);
+    assert.deepEqual(calls.update, [{
+        where: {
+            projectId_skillId: {
+                projectId: "project-id",
+                skillId: "skill-id"
+            }
+        },
+        data: {
+            minProficiency: "ADVANCED",
+            requiredCount: 3
+        },
+        select: {
+            id: true,
+            projectId: true,
+            skillId: true,
+            minProficiency: true,
+            requiredCount: true,
+            skill: {
+                select: {
+                    id: true,
+                    name: true,
+                    category: true
+                }
+            }
+        }
+    }]);
+    assert.equal(calls.projectFindUnique.length, 0);
+    assert.equal(calls.skillFindUnique.length, 0);
+});
+
+// These SkillSync cases ensure partial updates never fill an omitted field from creation defaults.
+test("updates either SkillSync requirement field without changing the omitted field", async () => {
+    for (const updateData of [
+        { minProficiency: "EXPERT" },
+        { requiredCount: 5 }
+    ]) {
+        const { prisma, calls } = createProjectSkillPrismaMock();
+        const service = createProjectService(prisma);
+
+        await service.updateProjectSkill("project-id", "skill-id", updateData);
+
+        assert.deepEqual(calls.update[0].data, updateData);
+    }
+});
+
+test("maps Prisma P2025 to a missing SkillSync requirement error", async () => {
+    const { prisma, calls } = createProjectSkillPrismaMock({
+        updateError: Object.assign(new Error("record not found"), {
+            code: "P2025"
+        })
+    });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.updateProjectSkill("project-id", "skill-id", {
+            requiredCount: 4
+        }),
+        (error) => {
+            assert.ok(error instanceof ProjectServiceError);
+            assert.equal(error.statusCode, 404);
+            assert.equal(error.code, "PROJECT_SKILL_NOT_FOUND");
+            return true;
+        }
+    );
+    assert.equal(calls.update.length, 1);
+    assert.equal(calls.projectFindUnique.length, 0);
+});
+
+test("propagates unexpected SkillSync requirement update errors", async () => {
+    const databaseError = new Error("requirement update failed");
+    const { prisma } = createProjectSkillPrismaMock({
+        updateError: databaseError
+    });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.updateProjectSkill("project-id", "skill-id", {
+            requiredCount: 4
+        }),
+        (error) => error === databaseError
+    );
+});
+
+// SkillSync requirement-list tests check project scoping, ordering, selection, and query failure propagation.
 test("lists multiple project skill requirements with stable ordering and safe selection", async () => {
     const requirements = [
         {
@@ -1040,6 +1180,7 @@ test("propagates unexpected requirement retrieval errors", async () => {
     );
 });
 
+// SkillSync validator tests cover query conversion, UUID identity, and strict partial skill updates.
 test("validates and converts pagination query values with defaults", () => {
     assert.deepEqual(projectListQuerySchema.parse({}), {
         page: 1,
@@ -1095,6 +1236,51 @@ test("validates project ID parameters as UUIDs", () => {
     );
 });
 
+// This verifies the SkillSync PATCH schema stays partial and independent of POST defaults.
+test("validates SkillSync skill update keys, optional fields, and constraints", () => {
+    assert.deepEqual(
+        projectSkillParamsSchema.parse({
+            id: "c727c26e-9c70-4b99-99fd-d738a967f214",
+            skillId: "72a75ad1-c78a-4998-98fa-7834bb26e5bc"
+        }),
+        {
+            id: "c727c26e-9c70-4b99-99fd-d738a967f214",
+            skillId: "72a75ad1-c78a-4998-98fa-7834bb26e5bc"
+        }
+    );
+    assert.equal(projectSkillParamsSchema.safeParse({
+        id: "invalid-id",
+        skillId: "72a75ad1-c78a-4998-98fa-7834bb26e5bc"
+    }).success, false);
+    assert.equal(projectSkillParamsSchema.safeParse({
+        id: "c727c26e-9c70-4b99-99fd-d738a967f214",
+        skillId: "invalid-id"
+    }).success, false);
+
+    assert.deepEqual(updateProjectSkillSchema.parse({
+        minProficiency: "ADVANCED"
+    }), { minProficiency: "ADVANCED" });
+    assert.deepEqual(updateProjectSkillSchema.parse({
+        requiredCount: 4
+    }), { requiredCount: 4 });
+
+    for (const body of [
+        {},
+        { minProficiency: "MASTER" },
+        { requiredCount: 0 },
+        { requiredCount: -1 },
+        { requiredCount: 1.5 },
+        { requiredCount: 2_147_483_648 },
+        { id: "c727c26e-9c70-4b99-99fd-d738a967f214" },
+        { projectId: "c727c26e-9c70-4b99-99fd-d738a967f214" },
+        { skillId: "72a75ad1-c78a-4998-98fa-7834bb26e5bc" },
+        { status: "PLANNING" }
+    ]) {
+        assert.equal(updateProjectSkillSchema.safeParse(body).success, false);
+    }
+});
+
+// Manager tests ensure only an active MANAGER employee can be assigned during SkillSync creation.
 test("rejects an employee whose User role is not MANAGER", async () => {
     const { prisma, calls } = createPrismaMock({
         manager: {

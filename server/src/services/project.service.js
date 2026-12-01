@@ -1,3 +1,4 @@
+/** Carries safe API status and code values from SkillSync service operations to the controller. */
 export class ProjectServiceError extends Error {
     constructor(message, statusCode, code) {
         super(message);
@@ -7,8 +8,10 @@ export class ProjectServiceError extends Error {
     }
 }
 
+// Keep SkillSync offsets inside Prisma's supported integer range.
 const MAX_SUPPORTED_OFFSET = 2_147_483_647;
 
+// Select only project response fields and non-sensitive manager details for SkillSync reads.
 const projectReadSelection = {
     id: true,
     title: true,
@@ -30,6 +33,7 @@ const projectReadSelection = {
     }
 };
 
+// Reuse this safe nested selection for every SkillSync project-skill response.
 const projectSkillSelection = {
     id: true,
     projectId: true,
@@ -45,8 +49,13 @@ const projectSkillSelection = {
     }
 };
 
+/**
+ * Builds SkillSync project operations around the Prisma client supplied by the app.
+ * Injection keeps this module testable and avoids creating a competing shared client.
+ */
 export function createProjectService(prisma) {
     return {
+        /** Checks the Employee's active MANAGER account, then creates a controlled SkillSync PLANNING project. */
         async createProject(projectInput) {
             const manager = await prisma.employee.findUnique({
                 where: { id: projectInput.managerId },
@@ -104,6 +113,9 @@ export function createProjectService(prisma) {
             });
         },
 
+        /**
+         * Lists SkillSync projects and counts matches in parallel; independent queries may observe different snapshots.
+         */
         async listProjects({ page, limit }) {
             const skip = (page - 1) * limit;
 
@@ -140,6 +152,7 @@ export function createProjectService(prisma) {
             };
         },
 
+        /** Retrieves one SkillSync project using the same safe selection as the listing service. */
         async getProjectById(id) {
             const project = await prisma.project.findUnique({
                 where: { id },
@@ -157,6 +170,7 @@ export function createProjectService(prisma) {
             return project;
         },
 
+        /** Applies only validated SkillSync project fields and translates Prisma's missing-row error. */
         async updateProject(id, updateData) {
             const data = {};
 
@@ -187,6 +201,10 @@ export function createProjectService(prisma) {
             }
         },
 
+        /**
+         * Hard-deletes only dependency-free SkillSync projects in a Serializable transaction.
+         * Related-module writers must coordinate with this check; mocked tests do not prove database concurrency safety.
+         */
         async deleteProject(id) {
             try {
                 return await prisma.$transaction(async (tx) => {
@@ -260,6 +278,7 @@ export function createProjectService(prisma) {
             }
         },
 
+        /** Checks the project and Skill references, then creates the allowlisted SkillSync requirement. */
         // Foreign keys and the composite unique constraint protect races with project or skill deletion.
         async addProjectSkill(projectId, requirementData) {
             const project = await prisma.project.findUnique({
@@ -320,6 +339,53 @@ export function createProjectService(prisma) {
             }
         },
 
+        /**
+         * Updates only mutable fields of one SkillSync project skill requirement.
+         * Both URL keys are required because the Prisma schema uniquely identifies the pair.
+         * The injected Prisma client avoids a second client; an explicit allowlist prevents
+         * callers from changing the requirement identity. PATCH omissions stay absent, so
+         * creation defaults must not be applied here. No pre-read is needed because update()
+         * reports a missing compound key directly. Concurrent updates are last-write-wins;
+         * project-specific authorization must be enforced before this operation.
+         */
+        async updateProjectSkill(projectId, skillId, updateData) {
+            const data = {};
+
+            if (updateData.minProficiency !== undefined) {
+                data.minProficiency = updateData.minProficiency;
+            }
+
+            if (updateData.requiredCount !== undefined) {
+                data.requiredCount = updateData.requiredCount;
+            }
+
+            try {
+                // Await in SkillSync's try block so Prisma rejections reach this error mapper.
+                return await prisma.projectSkill.update({
+                    where: {
+                        projectId_skillId: {
+                            projectId,
+                            skillId
+                        }
+                    },
+                    data,
+                    select: projectSkillSelection
+                });
+            } catch (error) {
+                // For SkillSync, Prisma P2025 means no row matched the compound selector.
+                if (error?.code === "P2025") {
+                    throw new ProjectServiceError(
+                        "The specified project skill requirement was not found.",
+                        404,
+                        "PROJECT_SKILL_NOT_FOUND"
+                    );
+                }
+
+                throw error;
+            }
+        },
+
+        /** Returns one SkillSync project's requirements with stable skill ordering and safe nested fields. */
         async listProjectSkills(projectId) {
             const project = await prisma.project.findUnique({
                 where: { id: projectId },

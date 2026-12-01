@@ -6,11 +6,13 @@ import {
     getProjectById,
     listProjectSkills,
     listProjects,
-    updateProject
+    updateProject,
+    updateProjectSkill
 } from "../controllers/project.controller.js";
 
 const projectRouter = express.Router();
 
+/** Protects SkillSync project creation; the optional local-development bypass is intentionally scoped here. */
 function requireProjectCreateAuthentication(req, res, next) {
     const hasAuthenticatedUser = Boolean(req.user?.id);
     const localDevelopmentBypass = process.env.NODE_ENV === "development"
@@ -27,6 +29,7 @@ function requireProjectCreateAuthentication(req, res, next) {
     });
 }
 
+/** Denies SkillSync project reads until list, count, and individual-project visibility are configured. */
 function requireProjectReadAuthorization(req, res) {
     if (!req.user?.id) {
         return res.status(401).json({
@@ -44,6 +47,7 @@ function requireProjectReadAuthorization(req, res) {
     });
 }
 
+/** Keeps SkillSync project updates blocked until project-specific write permission is available. */
 function requireProjectUpdateAuthorization(req, res) {
     if (!req.user?.id) {
         return res.status(401).json({
@@ -61,6 +65,7 @@ function requireProjectUpdateAuthorization(req, res) {
     });
 }
 
+/** Keeps SkillSync deletion blocked until authorization can be coordinated with the delete transaction. */
 function requireProjectDeleteAuthorization(req, res) {
     if (!req.user?.id) {
         return res.status(401).json({
@@ -78,6 +83,7 @@ function requireProjectDeleteAuthorization(req, res) {
     });
 }
 
+/** Requires project-skill write authorization; authentication alone does not grant SkillSync write access. */
 function requireProjectSkillWriteAuthorization(req, res) {
     if (!req.user?.id) {
         return res.status(401).json({
@@ -94,6 +100,7 @@ function requireProjectSkillWriteAuthorization(req, res) {
     });
 }
 
+/** Uses a separate fail-closed policy so SkillSync read access does not imply write access. */
 function requireProjectSkillReadAuthorization(req, res) {
     if (!req.user?.id) {
         return res.status(401).json({
@@ -110,11 +117,18 @@ function requireProjectSkillReadAuthorization(req, res) {
     });
 }
 
+// Only SkillSync project creation accepts the explicit development bypass; all other routes remain protected.
 projectRouter.post("/", requireProjectCreateAuthentication, createProject);
+// SkillSync requirement reads use their own guard and stay unavailable until read authorization is configured.
 projectRouter.get("/:id/skills", requireProjectSkillReadAuthorization, listProjectSkills);
+// Adding a SkillSync requirement is a write and therefore uses the project-skill write guard.
 projectRouter.post("/:id/skills", requireProjectSkillWriteAuthorization, addProjectSkill);
+// SkillSync updates stay fail-closed until project-scoped write policy exists; read permission is insufficient.
+projectRouter.patch("/:id/skills/:skillId", requireProjectSkillWriteAuthorization, updateProjectSkill);
+// SkillSync project list and detail share visibility policy and must be scoped consistently.
 projectRouter.get("/", requireProjectReadAuthorization, listProjects);
 projectRouter.get("/:id", requireProjectReadAuthorization, getProjectById);
+// SkillSync project-wide updates and deletion retain distinct authorization policies.
 projectRouter.patch("/:id", requireProjectUpdateAuthorization, updateProject);
 projectRouter.delete("/:id", requireProjectDeleteAuthorization, deleteProject);
 

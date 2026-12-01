@@ -1,11 +1,13 @@
 import { z } from "zod";
 
+/** Converts SkillSync ISO date-time input to Date values and rejects invalid timestamps. */
 const isoDateTime = z.iso.datetime({ offset: true })
     .transform((value) => new Date(value))
     .refine((value) => Number.isFinite(value.getTime()), {
         message: "Must be a valid ISO date-time."
     });
 
+    /** Validates and normalizes the allowlisted fields accepted when creating a SkillSync project. */
 export const createProjectSchema = z.object({
     title: z.string()
         .trim()
@@ -27,11 +29,13 @@ export const createProjectSchema = z.object({
     }
 );
 
+/** Parses positive integer pagination strings while rejecting fractional or unsafe values. */
 const positiveIntegerQuery = z.string()
     .regex(/^\d+$/, "Must be a positive whole number.")
     .transform(Number)
     .pipe(z.number().int().min(1).safe());
 
+/** Supplies listing defaults and prevents page/limit combinations from producing unsafe offsets. */
 export const projectListQuerySchema = z.object({
     page: positiveIntegerQuery.optional().transform((value) => value ?? 1),
     limit: positiveIntegerQuery.optional()
@@ -49,10 +53,18 @@ export const projectListQuerySchema = z.object({
     }
 });
 
+/** Validates the UUID path parameter shared by SkillSync project detail and write operations. */
 export const projectIdParamsSchema = z.object({
     id: z.uuid()
 }).strict();
 
+/** Validates both SkillSync URL keys required to identify one project skill requirement. */
+export const projectSkillParamsSchema = z.object({
+    id: z.uuid(),
+    skillId: z.uuid()
+}).strict();
+
+/** Trims and validates partial SkillSync project edits without allowing an empty update. */
 export const updateProjectSchema = z.object({
     title: z.string()
         .trim()
@@ -70,17 +82,34 @@ export const updateProjectSchema = z.object({
     }
 );
 
-export const createProjectSkillSchema = z.object({
-    skillId: z.uuid(),
+/** Shares SkillSync skill-requirement constraints without coupling PATCH to creation defaults. */
+const projectSkillFields = {
     minProficiency: z.enum([
         "BEGINNER",
         "INTERMEDIATE",
         "ADVANCED",
         "EXPERT"
-    ]).default("INTERMEDIATE"),
+    ]),
     requiredCount: z.number()
         .int()
         .min(1)
         .max(2_147_483_647)
-        .default(1)
+};
+
+// Keep defaults out of this shared shape so SkillSync PATCH omissions remain unchanged in Zod 4.
+/** Adds creation-only defaults for SkillSync's POST skill-requirement operation. */
+export const createProjectSkillSchema = z.object({
+    skillId: z.uuid(),
+    minProficiency: projectSkillFields.minProficiency.default("INTERMEDIATE"),
+    requiredCount: projectSkillFields.requiredCount.default(1)
 }).strict();
+
+/** Allows only explicit SkillSync requirement changes and rejects empty or unknown updates. */
+export const updateProjectSkillSchema = z.object(projectSkillFields)
+    .partial()
+    .strict()
+    .refine(
+        (update) => update.minProficiency !== undefined
+            || update.requiredCount !== undefined,
+        { message: "At least one updatable field is required." }
+    );
