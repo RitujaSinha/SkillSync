@@ -14,6 +14,7 @@ app.use(cors({
 
 app.use(express.json({ limit: "10kb" }));
 
+// Mount SkillSync project CRUD endpoints with their route-level validation and authorization guards.
 app.use("/api/projects", projectRouter);
 
 app.get("/api/health", (req, res) => {
@@ -23,6 +24,7 @@ app.get("/api/health", (req, res) => {
     });
 });
 
+// Normalize malformed JSON, oversized bodies, and unexpected errors for SkillSync project requests.
 app.use((error, req, res, next) => {
     const isProjectEndpoint = req.path === "/api/projects"
         || req.path.startsWith("/api/projects/");
