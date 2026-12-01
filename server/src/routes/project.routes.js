@@ -2,7 +2,8 @@ import express from "express";
 import {
     createProject,
     getProjectById,
-    listProjects
+    listProjects,
+    updateProject
 } from "../controllers/project.controller.js";
 
 const projectRouter = express.Router();
@@ -40,8 +41,26 @@ function requireProjectReadAuthorization(req, res) {
     });
 }
 
+function requireProjectUpdateAuthorization(req, res) {
+    if (!req.user?.id) {
+        return res.status(401).json({
+            success: false,
+            code: "UNAUTHENTICATED",
+            message: "Authentication is required to update a project."
+        });
+    }
+
+    // Future policy must authorize this project and enforce the write atomically to avoid a check-then-update race.
+    return res.status(503).json({
+        success: false,
+        code: "PROJECT_UPDATE_AUTHORIZATION_NOT_CONFIGURED",
+        message: "Project updates are unavailable until project update authorization is configured."
+    });
+}
+
 projectRouter.post("/", requireProjectCreateAuthentication, createProject);
 projectRouter.get("/", requireProjectReadAuthorization, listProjects);
 projectRouter.get("/:id", requireProjectReadAuthorization, getProjectById);
+projectRouter.patch("/:id", requireProjectUpdateAuthorization, updateProject);
 
 export default projectRouter;

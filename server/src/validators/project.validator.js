@@ -52,3 +52,20 @@ export const projectListQuerySchema = z.object({
 export const projectIdParamsSchema = z.object({
     id: z.uuid()
 }).strict();
+
+export const updateProjectSchema = z.object({
+    title: z.string()
+        .trim()
+        .min(1, "Title must not be blank.")
+        .max(150, "Title must be at most 150 characters.")
+        .optional(),
+    description: z.string()
+        .trim()
+        .min(1, "Description must not be blank.")
+        .optional()
+}).partial().strict().refine(
+    (project) => project.title !== undefined || project.description !== undefined,
+    {
+        message: "At least one updatable field is required."
+    }
+);

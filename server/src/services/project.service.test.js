@@ -36,14 +36,17 @@ function createPrismaMock({
     findManyError,
     countError,
     projectById = null,
-    projectFindUniqueError
+    projectFindUniqueError,
+    updatedProject,
+    updateError
 } = {}) {
     const calls = {
         findUnique: [],
         create: [],
         findMany: [],
         count: [],
-        projectFindUnique: []
+        projectFindUnique: [],
+        update: []
     };
 
     return {
@@ -96,6 +99,15 @@ function createPrismaMock({
                     }
 
                     return projectById;
+                },
+                async update(args) {
+                    calls.update.push(args);
+
+                    if (updateError) {
+                        throw updateError;
+                    }
+
+                    return updatedProject;
                 }
             }
         }
@@ -372,6 +384,112 @@ test("propagates unexpected errors from project lookup", async () => {
 
     await assert.rejects(
         service.getProjectById("c727c26e-9c70-4b99-99fd-d738a967f214"),
+        (error) => error === databaseError
+    );
+});
+
+test("updates only the title and preserves unspecified fields", async () => {
+    const updatedProject = { id: "project-id", title: "Revised title" };
+    const { prisma, calls } = createPrismaMock({ updatedProject });
+    const service = createProjectService(prisma);
+
+    const result = await service.updateProject("project-id", {
+        title: "Revised title",
+        managerId: "must-not-change-manager",
+        status: "COMPLETED",
+        progress: 100
+    });
+
+    assert.equal(result, updatedProject);
+    assert.deepEqual(calls.update, [{
+        where: { id: "project-id" },
+        data: { title: "Revised title" },
+        select: {
+            id: true,
+            title: true,
+            description: true,
+            status: true,
+            priority: true,
+            startDate: true,
+            deadline: true,
+            progress: true,
+            managerId: true,
+            createdAt: true,
+            updatedAt: true,
+            manager: {
+                select: {
+                    id: true,
+                    fullName: true,
+                    designation: true
+                }
+            }
+        }
+    }]);
+});
+
+test("updates only the description and preserves unspecified fields", async () => {
+    const updatedProject = { id: "project-id", description: "Revised details" };
+    const { prisma, calls } = createPrismaMock({ updatedProject });
+    const service = createProjectService(prisma);
+
+    const result = await service.updateProject("project-id", {
+        description: "Revised details"
+    });
+
+    assert.equal(result, updatedProject);
+    assert.deepEqual(calls.update[0].where, { id: "project-id" });
+    assert.deepEqual(calls.update[0].data, {
+        description: "Revised details"
+    });
+});
+
+test("updates title and description together", async () => {
+    const updatedProject = {
+        id: "project-id",
+        title: "Revised title",
+        description: "Revised details"
+    };
+    const { prisma, calls } = createPrismaMock({ updatedProject });
+    const service = createProjectService(prisma);
+
+    const result = await service.updateProject("project-id", {
+        title: "Revised title",
+        description: "Revised details"
+    });
+
+    assert.equal(result, updatedProject);
+    assert.deepEqual(calls.update[0].data, {
+        title: "Revised title",
+        description: "Revised details"
+    });
+});
+
+test("maps Prisma P2025 to a project-not-found service error", async () => {
+    const { prisma } = createPrismaMock({
+        updateError: Object.assign(new Error("Record not found"), {
+            code: "P2025"
+        })
+    });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.updateProject("missing-project", { title: "Updated" }),
+        (error) => {
+            assert.ok(error instanceof ProjectServiceError);
+            assert.equal(error.statusCode, 404);
+            assert.equal(error.code, "PROJECT_NOT_FOUND");
+            return true;
+        }
+    );
+});
+
+test("propagates unexpected project update database errors", async () => {
+    const databaseError = new Error("project update failed");
+    const { prisma } = createPrismaMock({ updateError: databaseError });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.updateProject("project-id", { title: "Updated" }),
         (error) => error === databaseError
     );
 });

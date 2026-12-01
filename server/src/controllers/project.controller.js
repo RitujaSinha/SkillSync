@@ -1,7 +1,8 @@
 import {
     createProjectSchema,
     projectIdParamsSchema,
-    projectListQuerySchema
+    projectListQuerySchema,
+    updateProjectSchema
 } from "../validators/project.validator.js";
 import {
     createProjectService,
@@ -195,5 +196,47 @@ export async function getProjectById(req, res) {
         });
     } catch (error) {
         return sendProjectFailure(res, error, "retrieval");
+    }
+}
+
+export async function updateProject(req, res) {
+    const paramsValidation = projectIdParamsSchema.safeParse(req.params);
+
+    if (!paramsValidation.success) {
+        return sendValidationError(res, paramsValidation.error);
+    }
+
+    const bodyValidation = updateProjectSchema.safeParse(req.body);
+
+    if (!bodyValidation.success) {
+        return sendValidationError(res, bodyValidation.error);
+    }
+
+    const service = getProjectService(req.app.locals.prisma, [
+        ["project", "update"]
+    ]);
+
+    if (!service) {
+        return sendError(
+            res,
+            503,
+            "PRISMA_CLIENT_UNAVAILABLE",
+            "Project updates are temporarily unavailable."
+        );
+    }
+
+    try {
+        const project = await service.updateProject(
+            paramsValidation.data.id,
+            bodyValidation.data
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: "Project updated successfully.",
+            data: { project }
+        });
+    } catch (error) {
+        return sendProjectFailure(res, error, "update");
     }
 }

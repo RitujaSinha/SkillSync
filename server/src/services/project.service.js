@@ -140,6 +140,36 @@ export function createProjectService(prisma) {
             }
 
             return project;
+        },
+
+        async updateProject(id, updateData) {
+            const data = {};
+
+            if (updateData.title !== undefined) {
+                data.title = updateData.title;
+            }
+
+            if (updateData.description !== undefined) {
+                data.description = updateData.description;
+            }
+
+            try {
+                return await prisma.project.update({
+                    where: { id },
+                    data,
+                    select: projectReadSelection
+                });
+            } catch (error) {
+                if (error?.code === "P2025") {
+                    throw new ProjectServiceError(
+                        "The specified project was not found.",
+                        404,
+                        "PROJECT_NOT_FOUND"
+                    );
+                }
+
+                throw error;
+            }
         }
     };
 }
