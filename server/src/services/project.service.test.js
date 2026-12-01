@@ -171,6 +171,8 @@ function createProjectSkillPrismaMock({
     projectError,
     skillError,
     createError,
+    requirements = [],
+    requirementFindManyError,
     requirement = {
         id: "project-skill-id",
         projectId: "project-id",
@@ -187,7 +189,8 @@ function createProjectSkillPrismaMock({
     const calls = {
         projectFindUnique: [],
         skillFindUnique: [],
-        create: []
+        create: [],
+        requirementFindMany: []
     };
     const prisma = {
         project: {
@@ -221,6 +224,15 @@ function createProjectSkillPrismaMock({
                 }
 
                 return requirement;
+            },
+            async findMany(args) {
+                calls.requirementFindMany.push(args);
+
+                if (requirementFindManyError) {
+                    throw requirementFindManyError;
+                }
+
+                return requirements;
             }
         }
     };
@@ -918,6 +930,112 @@ test("propagates unexpected errors while adding project skill requirements", asy
             minProficiency: "ADVANCED",
             requiredCount: 2
         }),
+        (error) => error === databaseError
+    );
+});
+
+test("lists multiple project skill requirements with stable ordering and safe selection", async () => {
+    const requirements = [
+        {
+            id: "project-skill-a",
+            projectId: "project-id",
+            skillId: "skill-a",
+            minProficiency: "BEGINNER",
+            requiredCount: 1,
+            skill: { id: "skill-a", name: "Analytics", category: "Data" }
+        },
+        {
+            id: "project-skill-b",
+            projectId: "project-id",
+            skillId: "skill-b",
+            minProficiency: "EXPERT",
+            requiredCount: 2,
+            skill: { id: "skill-b", name: "PostgreSQL", category: "Database" }
+        }
+    ];
+    const { prisma, calls } = createProjectSkillPrismaMock({ requirements });
+    const service = createProjectService(prisma);
+
+    const result = await service.listProjectSkills("project-id");
+
+    assert.deepEqual(result, requirements);
+    assert.deepEqual(calls.projectFindUnique, [{
+        where: { id: "project-id" },
+        select: { id: true }
+    }]);
+    assert.deepEqual(calls.requirementFindMany, [{
+        where: { projectId: "project-id" },
+        orderBy: { skillId: "asc" },
+        select: {
+            id: true,
+            projectId: true,
+            skillId: true,
+            minProficiency: true,
+            requiredCount: true,
+            skill: {
+                select: {
+                    id: true,
+                    name: true,
+                    category: true
+                }
+            }
+        }
+    }]);
+    assert.equal(calls.skillFindUnique.length, 0);
+});
+
+test("returns an empty requirement list for an existing project", async () => {
+    const { prisma, calls } = createProjectSkillPrismaMock();
+    const service = createProjectService(prisma);
+
+    const result = await service.listProjectSkills("project-id");
+
+    assert.deepEqual(result, []);
+    assert.equal(calls.projectFindUnique.length, 1);
+    assert.equal(calls.requirementFindMany.length, 1);
+});
+
+test("does not retrieve requirements when the project does not exist", async () => {
+    const { prisma, calls } = createProjectSkillPrismaMock({
+        projectExists: false
+    });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.listProjectSkills("missing-project"),
+        (error) => {
+            assert.ok(error instanceof ProjectServiceError);
+            assert.equal(error.statusCode, 404);
+            assert.equal(error.code, "PROJECT_NOT_FOUND");
+            return true;
+        }
+    );
+    assert.equal(calls.requirementFindMany.length, 0);
+});
+
+test("propagates unexpected project lookup errors while listing requirements", async () => {
+    const databaseError = new Error("project lookup failed");
+    const { prisma, calls } = createProjectSkillPrismaMock({
+        projectError: databaseError
+    });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.listProjectSkills("project-id"),
+        (error) => error === databaseError
+    );
+    assert.equal(calls.requirementFindMany.length, 0);
+});
+
+test("propagates unexpected requirement retrieval errors", async () => {
+    const databaseError = new Error("requirement query failed");
+    const { prisma } = createProjectSkillPrismaMock({
+        requirementFindManyError: databaseError
+    });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.listProjectSkills("project-id"),
         (error) => error === databaseError
     );
 });

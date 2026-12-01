@@ -30,6 +30,21 @@ const projectReadSelection = {
     }
 };
 
+const projectSkillSelection = {
+    id: true,
+    projectId: true,
+    skillId: true,
+    minProficiency: true,
+    requiredCount: true,
+    skill: {
+        select: {
+            id: true,
+            name: true,
+            category: true
+        }
+    }
+};
+
 export function createProjectService(prisma) {
     return {
         async createProject(projectInput) {
@@ -281,20 +296,7 @@ export function createProjectService(prisma) {
                         minProficiency: requirementData.minProficiency,
                         requiredCount: requirementData.requiredCount
                     },
-                    select: {
-                        id: true,
-                        projectId: true,
-                        skillId: true,
-                        minProficiency: true,
-                        requiredCount: true,
-                        skill: {
-                            select: {
-                                id: true,
-                                name: true,
-                                category: true
-                            }
-                        }
-                    }
+                    select: projectSkillSelection
                 });
             } catch (error) {
                 if (error?.code === "P2002") {
@@ -316,6 +318,28 @@ export function createProjectService(prisma) {
 
                 throw error;
             }
+        },
+
+        async listProjectSkills(projectId) {
+            const project = await prisma.project.findUnique({
+                where: { id: projectId },
+                select: { id: true }
+            });
+
+            if (!project) {
+                throw new ProjectServiceError(
+                    "The specified project was not found.",
+                    404,
+                    "PROJECT_NOT_FOUND"
+                );
+            }
+
+            // These separate reads can observe different states if the project is deleted concurrently.
+            return prisma.projectSkill.findMany({
+                where: { projectId },
+                orderBy: { skillId: "asc" },
+                select: projectSkillSelection
+            });
         }
     };
 }

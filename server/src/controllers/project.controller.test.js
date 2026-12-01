@@ -6,6 +6,7 @@ import {
     addProjectSkill,
     deleteProject,
     getProjectById,
+    listProjectSkills,
     listProjects,
     updateProject
 } from "./project.controller.js";
@@ -93,12 +94,15 @@ function createDeletePrisma({
 function createProjectSkillPrisma({
     projectExists = true,
     skillExists = true,
-    createError
+    createError,
+    requirements = [],
+    requirementFindManyError
 } = {}) {
     const calls = {
         projectFindUnique: [],
         skillFindUnique: [],
-        create: []
+        create: [],
+        requirementFindMany: []
     };
     const prisma = {
         project: {
@@ -136,6 +140,15 @@ function createProjectSkillPrisma({
                         category: "Database"
                     }
                 };
+            },
+            async findMany(args) {
+                calls.requirementFindMany.push(args);
+
+                if (requirementFindManyError) {
+                    throw requirementFindManyError;
+                }
+
+                return requirements;
             }
         }
     };
@@ -480,6 +493,126 @@ test("returns 201 with project skill requirement and schema defaults", async () 
     });
 });
 
+test("returns project skill requirements with a 200 response", async () => {
+    const requirements = [{
+        id: "project-skill-id",
+        projectId: validProjectId,
+        skillId: "72a75ad1-c78a-4998-98fa-7834bb26e5bc",
+        minProficiency: "INTERMEDIATE",
+        requiredCount: 1,
+        skill: {
+            id: "72a75ad1-c78a-4998-98fa-7834bb26e5bc",
+            name: "PostgreSQL",
+            category: "Database"
+        }
+    }];
+    const { prisma, calls } = createProjectSkillPrisma({ requirements });
+    const req = createRequest({
+        params: { id: validProjectId },
+        prisma
+    });
+    const res = createResponse();
+
+    await listProjectSkills(req, res);
+
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.body, {
+        success: true,
+        data: { requirements }
+    });
+    assert.deepEqual(calls.requirementFindMany, [{
+        where: { projectId: validProjectId },
+        orderBy: { skillId: "asc" },
+        select: {
+            id: true,
+            projectId: true,
+            skillId: true,
+            minProficiency: true,
+            requiredCount: true,
+            skill: {
+                select: {
+                    id: true,
+                    name: true,
+                    category: true
+                }
+            }
+        }
+    }]);
+});
+
+test("returns an empty requirements array for a project without requirements", async () => {
+    const { prisma } = createProjectSkillPrisma({ requirements: [] });
+    const req = createRequest({
+        params: { id: validProjectId },
+        prisma
+    });
+    const res = createResponse();
+
+    await listProjectSkills(req, res);
+
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.body, {
+        success: true,
+        data: { requirements: [] }
+    });
+});
+
+test("rejects invalid project IDs when listing skill requirements", async () => {
+    const { prisma, calls } = createProjectSkillPrisma();
+    const req = createRequest({
+        params: { id: "not-a-uuid" },
+        prisma
+    });
+    const res = createResponse();
+
+    await listProjectSkills(req, res);
+
+    assert.equal(res.statusCode, 400);
+    assert.equal(res.body.code, "VALIDATION_ERROR");
+    assert.equal(calls.projectFindUnique.length, 0);
+    assert.equal(calls.requirementFindMany.length, 0);
+});
+
+test("returns 404 for skill requirement listing when the project is missing", async () => {
+    const { prisma, calls } = createProjectSkillPrisma({
+        projectExists: false
+    });
+    const req = createRequest({
+        params: { id: validProjectId },
+        prisma
+    });
+    const res = createResponse();
+
+    await listProjectSkills(req, res);
+
+    assert.equal(res.statusCode, 404);
+    assert.equal(res.body.code, "PROJECT_NOT_FOUND");
+    assert.equal(calls.requirementFindMany.length, 0);
+});
+
+test("returns 503 when project skill listing Prisma dependencies are unavailable", async () => {
+    const unavailableClients = [
+        { project: { findUnique: async () => null } },
+        {
+            project: { findUnique: async () => null },
+            projectSkill: {}
+        }
+    ];
+
+    for (const prisma of unavailableClients) {
+        const req = createRequest({
+            params: { id: validProjectId },
+            prisma
+        });
+        const res = createResponse();
+
+        await listProjectSkills(req, res);
+
+        assert.equal(res.statusCode, 503);
+        assert.equal(res.body.code, "PRISMA_CLIENT_UNAVAILABLE");
+    }
+});
+
 test("accepts every proficiency level and the maximum Prisma Int count", () => {
     for (const minProficiency of [
         "BEGINNER",
@@ -650,6 +783,10 @@ test("retrieval and update authorization remain fail-closed with creation bypass
             create: async () => {
                 databaseCalls += 1;
                 return null;
+            },
+            findMany: async () => {
+                databaseCalls += 1;
+                return [];
             }
         },
         $transaction: async () => {
@@ -701,6 +838,10 @@ test("retrieval and update authorization remain fail-closed with creation bypass
         });
         const skillUrl = `${patchUrl}/skills`;
         const skillBody = JSON.stringify({ skillId: validProjectId });
+        const unauthenticatedSkillReadResponse = await fetch(skillUrl);
+        const authenticatedSkillReadResponse = await fetch(skillUrl, {
+            headers: { "x-test-authenticated": "true" }
+        });
         const unauthenticatedSkillResponse = await fetch(skillUrl, {
             method: "POST",
             headers: { "content-type": "application/json" },
@@ -727,6 +868,8 @@ test("retrieval and update authorization remain fail-closed with creation bypass
         assert.equal(authenticatedDeleteResponse.status, 503);
         assert.equal(unauthenticatedSkillResponse.status, 401);
         assert.equal(authenticatedSkillResponse.status, 503);
+        assert.equal(unauthenticatedSkillReadResponse.status, 401);
+        assert.equal(authenticatedSkillReadResponse.status, 503);
         assert.equal(
             (await authenticatedListResponse.json()).code,
             "PROJECT_VISIBILITY_NOT_CONFIGURED"
@@ -758,6 +901,14 @@ test("retrieval and update authorization remain fail-closed with creation bypass
         assert.equal(
             (await authenticatedSkillResponse.json()).code,
             "PROJECT_SKILL_AUTHORIZATION_NOT_CONFIGURED"
+        );
+        assert.equal(
+            (await unauthenticatedSkillReadResponse.json()).code,
+            "UNAUTHENTICATED"
+        );
+        assert.equal(
+            (await authenticatedSkillReadResponse.json()).code,
+            "PROJECT_SKILL_READ_AUTHORIZATION_NOT_CONFIGURED"
         );
         assert.equal(databaseCalls, 0);
     } finally {

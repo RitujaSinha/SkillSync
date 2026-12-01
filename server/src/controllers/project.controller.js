@@ -350,3 +350,36 @@ export async function addProjectSkill(req, res) {
         return sendProjectFailure(res, error, "skillAddition");
     }
 }
+
+export async function listProjectSkills(req, res) {
+    const validation = projectIdParamsSchema.safeParse(req.params);
+
+    if (!validation.success) {
+        return sendValidationError(res, validation.error);
+    }
+
+    const service = getProjectService(req.app.locals.prisma, [
+        ["project", "findUnique"],
+        ["projectSkill", "findMany"]
+    ]);
+
+    if (!service) {
+        return sendError(
+            res,
+            503,
+            "PRISMA_CLIENT_UNAVAILABLE",
+            "Project skill requirements are temporarily unavailable."
+        );
+    }
+
+    try {
+        const requirements = await service.listProjectSkills(validation.data.id);
+
+        return res.status(200).json({
+            success: true,
+            data: { requirements }
+        });
+    } catch (error) {
+        return sendProjectFailure(res, error, "skillRetrieval");
+    }
+}

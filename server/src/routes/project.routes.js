@@ -4,6 +4,7 @@ import {
     addProjectSkill,
     deleteProject,
     getProjectById,
+    listProjectSkills,
     listProjects,
     updateProject
 } from "../controllers/project.controller.js";
@@ -93,7 +94,24 @@ function requireProjectSkillWriteAuthorization(req, res) {
     });
 }
 
+function requireProjectSkillReadAuthorization(req, res) {
+    if (!req.user?.id) {
+        return res.status(401).json({
+            success: false,
+            code: "UNAUTHENTICATED",
+            message: "Authentication is required to view project skill requirements."
+        });
+    }
+
+    return res.status(503).json({
+        success: false,
+        code: "PROJECT_SKILL_READ_AUTHORIZATION_NOT_CONFIGURED",
+        message: "Project skill requirements are unavailable until project-specific read authorization is configured."
+    });
+}
+
 projectRouter.post("/", requireProjectCreateAuthentication, createProject);
+projectRouter.get("/:id/skills", requireProjectSkillReadAuthorization, listProjectSkills);
 projectRouter.post("/:id/skills", requireProjectSkillWriteAuthorization, addProjectSkill);
 projectRouter.get("/", requireProjectReadAuthorization, listProjects);
 projectRouter.get("/:id", requireProjectReadAuthorization, getProjectById);
