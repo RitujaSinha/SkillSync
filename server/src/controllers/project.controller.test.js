@@ -3,6 +3,7 @@ import test from "node:test";
 import express from "express";
 import {
     createProject,
+    deleteProject,
     getProjectById,
     listProjects,
     updateProject
@@ -21,6 +22,10 @@ function createResponse() {
         },
         json(body) {
             this.body = body;
+            return this;
+        },
+        end() {
+            this.ended = true;
             return this;
         }
     };
@@ -47,6 +52,38 @@ function createPrisma({
             count: async () => total,
             findUnique: async () => project,
             update: async () => updatedProject
+        }
+    };
+}
+
+function createDeletePrisma({
+    counts = { tasks: 0, requiredSkills: 0, allocations: 0 },
+    projectExists = true
+} = {}) {
+    const calls = { delete: 0 };
+    const tx = {
+        project: {
+            findUnique: async () => projectExists
+                ? { id: validProjectId, _count: counts }
+                : null,
+            delete: async () => {
+                calls.delete += 1;
+                return { id: validProjectId };
+            }
+        }
+    };
+
+    return {
+        calls,
+        prisma: {
+            project: {
+                findUnique: async () => null,
+                delete: async () => ({ id: validProjectId })
+            },
+            $transaction: async (callback, options) => {
+                calls.options = options;
+                return callback(tx);
+            }
         }
     };
 }
@@ -276,6 +313,90 @@ test("returns 404 for Prisma P2025 during project update", async () => {
     assert.equal(res.body.code, "PROJECT_NOT_FOUND");
 });
 
+test("returns 204 with no body after successful deletion", async () => {
+    const { prisma, calls } = createDeletePrisma();
+    const req = createRequest({
+        params: { id: validProjectId },
+        prisma
+    });
+    const res = createResponse();
+
+    await deleteProject(req, res);
+
+    assert.equal(res.statusCode, 204);
+    assert.equal(res.ended, true);
+    assert.equal(res.body, undefined);
+    assert.equal(calls.delete, 1);
+    assert.deepEqual(calls.options, { isolationLevel: "Serializable" });
+});
+
+test("returns 400 for an invalid deletion UUID", async () => {
+    const req = createRequest({
+        params: { id: "invalid-id" },
+        prisma: createDeletePrisma().prisma
+    });
+    const res = createResponse();
+
+    await deleteProject(req, res);
+
+    assert.equal(res.statusCode, 400);
+    assert.equal(res.body.code, "VALIDATION_ERROR");
+});
+
+test("returns 503 when transaction or project deletion dependencies are missing", async () => {
+    const unavailableClients = [
+        { project: { findUnique: async () => null, delete: async () => null } },
+        { $transaction: async () => null, project: { delete: async () => null } },
+        { $transaction: async () => null, project: { findUnique: async () => null } }
+    ];
+
+    for (const prisma of unavailableClients) {
+        const req = createRequest({
+            params: { id: validProjectId },
+            prisma
+        });
+        const res = createResponse();
+
+        await deleteProject(req, res);
+
+        assert.equal(res.statusCode, 503);
+        assert.equal(res.body.code, "PRISMA_CLIENT_UNAVAILABLE");
+    }
+});
+
+test("returns 409 when project dependencies block deletion", async () => {
+    const { prisma, calls } = createDeletePrisma({
+        counts: { tasks: 1, requiredSkills: 0, allocations: 0 }
+    });
+    const req = createRequest({
+        params: { id: validProjectId },
+        prisma
+    });
+    const res = createResponse();
+
+    await deleteProject(req, res);
+
+    assert.equal(res.statusCode, 409);
+    assert.equal(res.body.code, "PROJECT_HAS_DEPENDENCIES");
+    assert.equal(calls.delete, 0);
+});
+
+test("returns 404 when Prisma reports a project missing during deletion", async () => {
+    const { prisma } = createDeletePrisma({
+        projectExists: false
+    });
+    const req = createRequest({
+        params: { id: validProjectId },
+        prisma
+    });
+    const res = createResponse();
+
+    await deleteProject(req, res);
+
+    assert.equal(res.statusCode, 404);
+    assert.equal(res.body.code, "PROJECT_NOT_FOUND");
+});
+
 test("preserves Feature 1.1 project creation validation message", async () => {
     const req = createRequest({
         body: {},
@@ -314,7 +435,15 @@ test("retrieval and update authorization remain fail-closed with creation bypass
             findUnique: async () => {
                 databaseCalls += 1;
                 return null;
+            },
+            delete: async () => {
+                databaseCalls += 1;
+                return null;
             }
+        },
+        $transaction: async () => {
+            databaseCalls += 1;
+            return null;
         }
     };
     app.use("/api/projects", projectRouter);
@@ -352,6 +481,13 @@ test("retrieval and update authorization remain fail-closed with creation bypass
             },
             body: patchBody
         });
+        const unauthenticatedDeleteResponse = await fetch(patchUrl, {
+            method: "DELETE"
+        });
+        const authenticatedDeleteResponse = await fetch(patchUrl, {
+            method: "DELETE",
+            headers: { "x-test-authenticated": "true" }
+        });
 
         assert.equal(listResponse.status, 401);
         assert.equal(detailResponse.status, 401);
@@ -361,6 +497,8 @@ test("retrieval and update authorization remain fail-closed with creation bypass
         assert.equal(authenticatedDetailResponse.status, 503);
         assert.equal(unauthenticatedPatchResponse.status, 401);
         assert.equal(authenticatedPatchResponse.status, 503);
+        assert.equal(unauthenticatedDeleteResponse.status, 401);
+        assert.equal(authenticatedDeleteResponse.status, 503);
         assert.equal(
             (await authenticatedListResponse.json()).code,
             "PROJECT_VISIBILITY_NOT_CONFIGURED"
@@ -376,6 +514,14 @@ test("retrieval and update authorization remain fail-closed with creation bypass
         assert.equal(
             (await authenticatedPatchResponse.json()).code,
             "PROJECT_UPDATE_AUTHORIZATION_NOT_CONFIGURED"
+        );
+        assert.equal(
+            (await unauthenticatedDeleteResponse.json()).code,
+            "UNAUTHENTICATED"
+        );
+        assert.equal(
+            (await authenticatedDeleteResponse.json()).code,
+            "PROJECT_DELETE_AUTHORIZATION_NOT_CONFIGURED"
         );
         assert.equal(databaseCalls, 0);
     } finally {

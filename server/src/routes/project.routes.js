@@ -1,6 +1,7 @@
 import express from "express";
 import {
     createProject,
+    deleteProject,
     getProjectById,
     listProjects,
     updateProject
@@ -58,9 +59,27 @@ function requireProjectUpdateAuthorization(req, res) {
     });
 }
 
+function requireProjectDeleteAuthorization(req, res) {
+    if (!req.user?.id) {
+        return res.status(401).json({
+            success: false,
+            code: "UNAUTHENTICATED",
+            message: "Authentication is required to delete a project."
+        });
+    }
+
+    // Future policy must authorize this project and coordinate that check with the delete transaction.
+    return res.status(503).json({
+        success: false,
+        code: "PROJECT_DELETE_AUTHORIZATION_NOT_CONFIGURED",
+        message: "Project deletion is unavailable until project deletion authorization is configured."
+    });
+}
+
 projectRouter.post("/", requireProjectCreateAuthentication, createProject);
 projectRouter.get("/", requireProjectReadAuthorization, listProjects);
 projectRouter.get("/:id", requireProjectReadAuthorization, getProjectById);
 projectRouter.patch("/:id", requireProjectUpdateAuthorization, updateProject);
+projectRouter.delete("/:id", requireProjectDeleteAuthorization, deleteProject);
 
 export default projectRouter;

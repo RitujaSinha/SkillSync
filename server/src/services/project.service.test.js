@@ -114,6 +114,57 @@ function createPrismaMock({
     };
 }
 
+function createDeletePrismaMock({
+    project = {
+        id: "project-id",
+        _count: { tasks: 0, requiredSkills: 0, allocations: 0 }
+    },
+    findError,
+    deleteError,
+    transactionError
+} = {}) {
+    const calls = {
+        transactionOptions: [],
+        findUnique: [],
+        delete: []
+    };
+    const transactionClient = {
+        project: {
+            async findUnique(args) {
+                calls.findUnique.push(args);
+
+                if (findError) {
+                    throw findError;
+                }
+
+                return project;
+            },
+            async delete(args) {
+                calls.delete.push(args);
+
+                if (deleteError) {
+                    throw deleteError;
+                }
+
+                return { id: args.where.id };
+            }
+        }
+    };
+    const prisma = {
+        async $transaction(callback, options) {
+            calls.transactionOptions.push(options);
+
+            if (transactionError) {
+                throw transactionError;
+            }
+
+            return callback(transactionClient);
+        }
+    };
+
+    return { prisma, calls, transactionClient };
+}
+
 test("creates a project with controlled fields and returns selected fields", async () => {
     const createdProject = {
         id: "c727c26e-9c70-4b99-99fd-d738a967f214",
@@ -490,6 +541,165 @@ test("propagates unexpected project update database errors", async () => {
 
     await assert.rejects(
         service.updateProject("project-id", { title: "Updated" }),
+        (error) => error === databaseError
+    );
+});
+
+test("deletes a project without related records in a Serializable transaction", async () => {
+    const { prisma, calls, transactionClient } = createDeletePrismaMock();
+    const service = createProjectService(prisma);
+
+    const result = await service.deleteProject("project-id");
+
+    assert.deepEqual(result, { id: "project-id" });
+    assert.deepEqual(calls.transactionOptions, [{
+        isolationLevel: "Serializable"
+    }]);
+    assert.deepEqual(calls.findUnique, [{
+        where: { id: "project-id" },
+        select: {
+            id: true,
+            _count: {
+                select: {
+                    tasks: true,
+                    requiredSkills: true,
+                    allocations: true
+                }
+            }
+        }
+    }]);
+    assert.deepEqual(calls.delete, [{
+        where: { id: "project-id" }
+    }]);
+    assert.equal(typeof transactionClient.project.findUnique, "function");
+});
+
+test("does not delete a project that does not exist", async () => {
+    const { prisma, calls } = createDeletePrismaMock({ project: null });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.deleteProject("missing-project"),
+        (error) => {
+            assert.ok(error instanceof ProjectServiceError);
+            assert.equal(error.statusCode, 404);
+            assert.equal(error.code, "PROJECT_NOT_FOUND");
+            return true;
+        }
+    );
+    assert.equal(calls.delete.length, 0);
+});
+
+async function assertProjectDependencyBlocksDeletion(dependencies) {
+    const { prisma, calls } = createDeletePrismaMock({
+        project: {
+            id: "project-id",
+            _count: {
+                tasks: dependencies.tasks ?? 0,
+                requiredSkills: dependencies.requiredSkills ?? 0,
+                allocations: dependencies.allocations ?? 0
+            }
+        }
+    });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.deleteProject("project-id"),
+        (error) => {
+            assert.ok(error instanceof ProjectServiceError);
+            assert.equal(error.statusCode, 409);
+            assert.equal(error.code, "PROJECT_HAS_DEPENDENCIES");
+            return true;
+        }
+    );
+    assert.equal(calls.delete.length, 0);
+}
+
+test("blocks deletion when the project has tasks", async () => {
+    await assertProjectDependencyBlocksDeletion({ tasks: 1 });
+});
+
+test("blocks deletion when the project has required skills", async () => {
+    await assertProjectDependencyBlocksDeletion({ requiredSkills: 1 });
+});
+
+test("blocks deletion when the project has allocations", async () => {
+    await assertProjectDependencyBlocksDeletion({ allocations: 1 });
+});
+
+test("blocks deletion when the project has multiple dependency types", async () => {
+    await assertProjectDependencyBlocksDeletion({
+        tasks: 1,
+        requiredSkills: 2,
+        allocations: 1
+    });
+});
+
+test("maps Prisma P2025 to project not found during deletion", async () => {
+    const { prisma, calls } = createDeletePrismaMock({
+        deleteError: Object.assign(new Error("record not found"), {
+            code: "P2025"
+        })
+    });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.deleteProject("project-id"),
+        (error) => {
+            assert.ok(error instanceof ProjectServiceError);
+            assert.equal(error.statusCode, 404);
+            assert.equal(error.code, "PROJECT_NOT_FOUND");
+            return true;
+        }
+    );
+    assert.equal(calls.delete.length, 1);
+});
+
+test("maps Prisma P2003 to a dependency conflict during deletion", async () => {
+    const { prisma } = createDeletePrismaMock({
+        deleteError: Object.assign(new Error("foreign key conflict"), {
+            code: "P2003"
+        })
+    });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.deleteProject("project-id"),
+        (error) => {
+            assert.ok(error instanceof ProjectServiceError);
+            assert.equal(error.statusCode, 409);
+            assert.equal(error.code, "PROJECT_HAS_DEPENDENCIES");
+            return true;
+        }
+    );
+});
+
+test("maps Prisma P2034 to a retryable deletion conflict", async () => {
+    const { prisma } = createDeletePrismaMock({
+        transactionError: Object.assign(new Error("serialization failure"), {
+            code: "P2034"
+        })
+    });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.deleteProject("project-id"),
+        (error) => {
+            assert.ok(error instanceof ProjectServiceError);
+            assert.equal(error.statusCode, 409);
+            assert.equal(error.code, "PROJECT_DELETE_CONFLICT");
+            return true;
+        }
+    );
+});
+
+test("propagates unexpected project deletion errors", async () => {
+    const databaseError = new Error("unexpected deletion failure");
+    const { prisma } = createDeletePrismaMock({ deleteError: databaseError });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.deleteProject("project-id"),
         (error) => error === databaseError
     );
 });

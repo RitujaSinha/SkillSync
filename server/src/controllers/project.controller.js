@@ -62,12 +62,30 @@ function sendProjectFailure(res, error, operation) {
         );
     }
 
+    if (error?.code === "P2003" && operation === "deletion") {
+        return sendError(
+            res,
+            409,
+            "PROJECT_HAS_DEPENDENCIES",
+            "The project cannot be deleted while dependent records exist."
+        );
+    }
+
     if (error?.code === "P2003") {
         return sendError(
             res,
             409,
             "MANAGER_REFERENCE_CONFLICT",
             "The manager could not be assigned to this project."
+        );
+    }
+
+    if (error?.code === "P2034" && operation === "deletion") {
+        return sendError(
+            res,
+            409,
+            "PROJECT_DELETE_CONFLICT",
+            "The project changed during deletion. Retry the request."
         );
     }
 
@@ -238,5 +256,34 @@ export async function updateProject(req, res) {
         });
     } catch (error) {
         return sendProjectFailure(res, error, "update");
+    }
+}
+
+export async function deleteProject(req, res) {
+    const validation = projectIdParamsSchema.safeParse(req.params);
+
+    if (!validation.success) {
+        return sendValidationError(res, validation.error);
+    }
+
+    const prisma = req.app.locals.prisma;
+    const hasDeleteDependencies = typeof prisma?.$transaction === "function"
+        && typeof prisma.project?.findUnique === "function"
+        && typeof prisma.project?.delete === "function";
+
+    if (!hasDeleteDependencies) {
+        return sendError(
+            res,
+            503,
+            "PRISMA_CLIENT_UNAVAILABLE",
+            "Project deletion is temporarily unavailable."
+        );
+    }
+
+    try {
+        await createProjectService(prisma).deleteProject(validation.data.id);
+        return res.status(204).end();
+    } catch (error) {
+        return sendProjectFailure(res, error, "deletion");
     }
 }

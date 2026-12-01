@@ -170,6 +170,79 @@ export function createProjectService(prisma) {
 
                 throw error;
             }
+        },
+
+        async deleteProject(id) {
+            try {
+                return await prisma.$transaction(async (tx) => {
+                    const project = await tx.project.findUnique({
+                        where: { id },
+                        select: {
+                            id: true,
+                            _count: {
+                                select: {
+                                    tasks: true,
+                                    requiredSkills: true,
+                                    allocations: true
+                                }
+                            }
+                        }
+                    });
+
+                    if (!project) {
+                        throw new ProjectServiceError(
+                            "The specified project was not found.",
+                            404,
+                            "PROJECT_NOT_FOUND"
+                        );
+                    }
+
+                    const { tasks, requiredSkills, allocations } = project._count;
+
+                    if (tasks > 0 || requiredSkills > 0 || allocations > 0) {
+                        throw new ProjectServiceError(
+                            "The project cannot be deleted while dependent records exist.",
+                            409,
+                            "PROJECT_HAS_DEPENDENCIES"
+                        );
+                    }
+
+                    // Writers to dependent modules must coordinate; Serializable conflicts require retry.
+                    return tx.project.delete({ where: { id } });
+                }, {
+                    isolationLevel: "Serializable"
+                });
+            } catch (error) {
+                if (error instanceof ProjectServiceError) {
+                    throw error;
+                }
+
+                if (error?.code === "P2025") {
+                    throw new ProjectServiceError(
+                        "The specified project was not found.",
+                        404,
+                        "PROJECT_NOT_FOUND"
+                    );
+                }
+
+                if (error?.code === "P2003") {
+                    throw new ProjectServiceError(
+                        "The project cannot be deleted while dependent records exist.",
+                        409,
+                        "PROJECT_HAS_DEPENDENCIES"
+                    );
+                }
+
+                if (error?.code === "P2034") {
+                    throw new ProjectServiceError(
+                        "The project changed during deletion. Retry the request.",
+                        409,
+                        "PROJECT_DELETE_CONFLICT"
+                    );
+                }
+
+                throw error;
+            }
         }
     };
 }
