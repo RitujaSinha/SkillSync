@@ -1,6 +1,7 @@
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
+import analyticsRoutes from "./routes/analytics.routes.js";
 
 const app = express();
 
@@ -19,5 +20,6 @@ app.get("/api/health", (req, res) => {
         message: "Server is running!"
     });
 });
+app.use("/api/analytics", analyticsRoutes);
 
 export default app;
