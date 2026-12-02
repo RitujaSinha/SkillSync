@@ -1,35 +1,72 @@
 import { Server } from "socket.io";
-import jwt from "jsonwebtoken";
 import prisma from "./prisma.js";
 
+import {
+    verifyAccessToken
+} from "../utils/auth/token.utils.js";
+
 let io = null;
+
+const allowedOrigin = new URL(
+    process.env.CLIENT_URL || "http://localhost:5173"
+).origin;
+
+// Extract a named cookie from the handshake.
+const getCookie = (cookieHeader, cookieName) => {
+    if (!cookieHeader) {
+        return null;
+    }
+
+    for (const cookie of cookieHeader.split(";")) {
+        const separator = cookie.indexOf("=");
+
+        if (separator === -1) {
+            continue;
+        }
+
+        const name = cookie.slice(0, separator).trim();
+
+        if (name === cookieName) {
+            return decodeURIComponent(
+                cookie.slice(separator + 1).trim()
+            );
+        }
+    }
+
+    return null;
+};
 
 export const initializeSocket = (httpServer) => {
     io = new Server(httpServer, {
         cors: {
-            origin:
-                process.env.CLIENT_URL ||
-                "http://localhost:5173",
+            origin: allowedOrigin,
             credentials: true
+        },
+
+        // Validate the initial connection origin,
+        // including WebSocket connections.
+        allowRequest: (req, callback) => {
+            const origin = req.headers.origin;
+
+            callback(null, origin === allowedOrigin);
         }
     });
 
+    // Authenticate the socket connection.
     io.use(async (socket, next) => {
         try {
-            const token = socket.handshake.auth?.token;
-
-            if (!token) {
-                return next(new Error("Authentication required"));
-            }
-
-            const decoded = jwt.verify(
-                token,
-                process.env.ACCESS_TOKEN_SECRET
+            const token = getCookie(
+                socket.request.headers.cookie,
+                "accessToken"
             );
 
-            if (!decoded.userId || !decoded.exp) {
-                return next(new Error("Invalid access token"));
+            if (!token) {
+                return next(
+                    new Error("Authentication required")
+                );
             }
+
+            const decoded = verifyAccessToken(token);
 
             const user = await prisma.user.findUnique({
                 where: {
@@ -43,7 +80,9 @@ export const initializeSocket = (httpServer) => {
             });
 
             if (!user || !user.isActive) {
-                return next(new Error("Account unavailable"));
+                return next(
+                    new Error("Account unavailable")
+                );
             }
 
             socket.user = {
@@ -55,10 +94,13 @@ export const initializeSocket = (httpServer) => {
             next();
 
         } catch {
-            next(new Error("Invalid or expired access token"));
+            next(
+                new Error("Invalid or expired session")
+            );
         }
     });
 
+    // Handle authenticated connections.
     io.on("connection", (socket) => {
         const userId = socket.user.userId;
 
@@ -70,12 +112,14 @@ export const initializeSocket = (httpServer) => {
             return;
         }
 
-        // Join a private, authenticated user room
+        // Private notification room.
         socket.join(`user:${userId}`);
 
-        console.log(`Socket connected: ${socket.id}`);
+        console.log(
+            `Socket connected: ${socket.id}`
+        );
 
-        // Prevent connections from outliving their access token
+        // Disconnect when the access token expires.
         const expiryTimer = setTimeout(() => {
             socket.emit("auth:expired");
             socket.disconnect(true);
@@ -84,7 +128,9 @@ export const initializeSocket = (httpServer) => {
         socket.on("disconnect", () => {
             clearTimeout(expiryTimer);
 
-            console.log(`Socket disconnected: ${socket.id}`);
+            console.log(
+                `Socket disconnected: ${socket.id}`
+            );
         });
     });
 
@@ -93,6 +139,7 @@ export const initializeSocket = (httpServer) => {
     return io;
 };
 
+// Send an event to a specific authenticated user.
 export const emitToUser = (userId, event, data) => {
     if (!io) {
         return false;
@@ -101,4 +148,13 @@ export const emitToUser = (userId, event, data) => {
     io.to(`user:${userId}`).emit(event, data);
 
     return true;
+};
+
+// Disconnect all sockets belonging to a user.
+export const disconnectUserSockets = (userId) => {
+    if (!io) {
+        return;
+    }
+
+    io.in(`user:${userId}`).disconnectSockets(true);
 };

@@ -19,6 +19,9 @@ import historyRoutes from "./routes/project/history.routes.js";
 import adminRoutes from "./routes/admin/admin.routes.js";
 import managerRoutes from "./routes/manager/manager.routes.js";
 import notificationRoutes from "./routes/notification/notification.routes.js";
+import {
+    csrfProtection
+} from "./middleware/csrf.middleware.js";
 
 const app = express();
 
@@ -53,6 +56,7 @@ app.use(express.json({ limit: "10kb" }));
 app.use(cookieParser());
 
 // Authentication and employee APIs
+app.use("/api", csrfProtection);
 app.use("/api/auth", authRoutes);
 app.use("/api/employees", employeeRoutes);
 
