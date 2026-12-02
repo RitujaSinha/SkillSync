@@ -3,15 +3,16 @@ import cors from "cors";
 import helmet from "helmet";
 import cookieParser from "cookie-parser";
 import rateLimit from "express-rate-limit";
-import authRoutes from "./routes/auth.routes.js";
+import authRoutes from "./routes/auth/auth.routes.js";
 import employeeRoutes from "./routes/employee/employee.routes.js";
-import projectRouter from "./routes/project.routes.js";
-import analyticsRoutes from "./routes/analytics/analytics.routes.js";
-import historyRoutes from "./routes/project/history.routes.js";
-import adminRoutes from "./routes/admin/admin.routes.js";
+// import projectRouter from "./routes/project.routes.js";
+// import analyticsRoutes from "./routes/analytics/analytics.routes.js";
+// import historyRoutes from "./routes/project/history.routes.js";
+// import adminRoutes from "./routes/admin/admin.routes.js";
+import prisma from "./config/prisma.js";
 
 const app = express();
-
+app.locals.prisma = prisma;
 app.use(helmet());
 
 app.use(
@@ -34,7 +35,7 @@ app.use(cookieParser());
 // Routes
 app.use("/api/auth", authRoutes);
 app.use("/api/employees", employeeRoutes);
-app.use("/api/projects", projectRouter);
+// app.use("/api/projects", projectRouter);
 
 app.get("/api/health", (req, res) => {
   res.status(200).json({
@@ -43,9 +44,9 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-app.use("/api/analytics", analyticsRoutes);
-app.use("/api/history", historyRoutes);
-app.use("/api/admin", adminRoutes);
+// app.use("/api/analytics", analyticsRoutes);
+// app.use("/api/history", historyRoutes);
+// app.use("/api/admin", adminRoutes);
 
 app.use((error, req, res, next) => {
   const isProjectEndpoint =
