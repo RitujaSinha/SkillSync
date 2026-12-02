@@ -8,6 +8,7 @@ import {
     getProjectById,
     listProjectSkills,
     listProjects,
+    removeProjectSkill,
     updateProject,
     updateProjectSkill
 } from "./project.controller.js";
@@ -150,6 +151,8 @@ function createProjectSkillPrisma({
     createError,
     updateError,
     updateResult,
+    deleteError,
+    deleteResult = { id: "project-skill-id" },
     requirements = [],
     requirementFindManyError
 } = {}) {
@@ -158,6 +161,7 @@ function createProjectSkillPrisma({
         skillFindUnique: [],
         create: [],
         update: [],
+        delete: [],
         requirementFindMany: []
     };
     const prisma = {
@@ -216,6 +220,15 @@ function createProjectSkillPrisma({
                         category: "Database"
                     }
                 };
+            },
+            async delete(args) {
+                calls.delete.push(args);
+
+                if (deleteError) {
+                    throw deleteError;
+                }
+
+                return deleteResult;
             },
             async findMany(args) {
                 calls.requirementFindMany.push(args);
@@ -681,6 +694,100 @@ test("returns 200 with the updated SkillSync requirement", async () => {
     });
 });
 
+test("removes a project skill and returns an empty 204 response", async () => {
+    const skillId = "72a75ad1-c78a-4998-98fa-7834bb26e5bc";
+    const { prisma, calls } = createProjectSkillPrisma();
+    const req = createRequest({
+        params: { id: validProjectId, skillId },
+        prisma
+    });
+    const res = createResponse();
+
+    await removeProjectSkill(req, res);
+
+    assert.equal(res.statusCode, 204);
+    assert.equal(res.ended, true);
+    assert.equal(res.body, undefined);
+    assert.deepEqual(calls.delete, [{
+        where: {
+            projectId_skillId: {
+                projectId: validProjectId,
+                skillId
+            }
+        },
+        select: { id: true }
+    }]);
+    assert.equal(calls.projectFindUnique.length, 0);
+    assert.equal(calls.skillFindUnique.length, 0);
+});
+
+test("rejects invalid project and skill UUIDs before deletion", async () => {
+    const validSkillId = "72a75ad1-c78a-4998-98fa-7834bb26e5bc";
+    const invalidParams = [
+        { id: "invalid-id", skillId: validSkillId },
+        { id: validProjectId, skillId: "invalid-id" }
+    ];
+
+    for (const params of invalidParams) {
+        const { prisma, calls } = createProjectSkillPrisma();
+        const req = createRequest({ params, prisma });
+        const res = createResponse();
+
+        await removeProjectSkill(req, res);
+
+        assert.equal(res.statusCode, 400);
+        assert.equal(res.body.code, "VALIDATION_ERROR");
+        assert.equal(calls.delete.length, 0);
+    }
+});
+
+test("returns 503 when Prisma or the project skill delete method is unavailable", async () => {
+    const validSkillId = "72a75ad1-c78a-4998-98fa-7834bb26e5bc";
+    const unavailableDependencies = [
+        undefined,
+        { projectSkill: {} },
+        { projectSkill: { delete: null } }
+    ];
+
+    for (const prisma of unavailableDependencies) {
+        const req = createRequest({
+            params: { id: validProjectId, skillId: validSkillId },
+            prisma
+        });
+        const res = createResponse();
+
+        await removeProjectSkill(req, res);
+
+        assert.equal(res.statusCode, 503);
+        assert.equal(res.body.code, "PRISMA_CLIENT_UNAVAILABLE");
+    }
+});
+
+test("returns the structured 404 response when the requirement is missing", async () => {
+    const { prisma } = createProjectSkillPrisma({
+        deleteError: Object.assign(new Error("record not found"), {
+            code: "P2025"
+        })
+    });
+    const req = createRequest({
+        params: {
+            id: validProjectId,
+            skillId: "72a75ad1-c78a-4998-98fa-7834bb26e5bc"
+        },
+        prisma
+    });
+    const res = createResponse();
+
+    await removeProjectSkill(req, res);
+
+    assert.equal(res.statusCode, 404);
+    assert.deepEqual(res.body, {
+        success: false,
+        code: "PROJECT_SKILL_NOT_FOUND",
+        message: "The specified project skill requirement was not found."
+    });
+});
+
 // SkillSync rejects malformed URL identities and bodies before any database update is attempted.
 test("rejects invalid SkillSync skill update IDs and bodies", async () => {
     const skillId = "72a75ad1-c78a-4998-98fa-7834bb26e5bc";
@@ -985,6 +1092,10 @@ test("retrieval and update authorization remain fail-closed with creation bypass
                 databaseCalls += 1;
                 return null;
             },
+            delete: async () => {
+                databaseCalls += 1;
+                return { id: "project-skill-id" };
+            },
             findMany: async () => {
                 databaseCalls += 1;
                 return [];
@@ -1071,6 +1182,14 @@ test("retrieval and update authorization remain fail-closed with creation bypass
             },
             body: skillUpdateBody
         });
+        const skillRemovalUrl = `${skillUrl}/${validProjectId}`;
+        const unauthenticatedSkillRemovalResponse = await fetch(skillRemovalUrl, {
+            method: "DELETE"
+        });
+        const authenticatedSkillRemovalResponse = await fetch(skillRemovalUrl, {
+            method: "DELETE",
+            headers: { "x-test-authenticated": "true" }
+        });
 
         assert.equal(listResponse.status, 401);
         assert.equal(detailResponse.status, 401);
@@ -1088,6 +1207,8 @@ test("retrieval and update authorization remain fail-closed with creation bypass
         assert.equal(authenticatedSkillReadResponse.status, 503);
         assert.equal(unauthenticatedSkillUpdateResponse.status, 401);
         assert.equal(authenticatedSkillUpdateResponse.status, 503);
+        assert.equal(unauthenticatedSkillRemovalResponse.status, 401);
+        assert.equal(authenticatedSkillRemovalResponse.status, 503);
         assert.equal(
             (await authenticatedListResponse.json()).code,
             "PROJECT_VISIBILITY_NOT_CONFIGURED"
@@ -1134,6 +1255,14 @@ test("retrieval and update authorization remain fail-closed with creation bypass
         );
         assert.equal(
             (await authenticatedSkillUpdateResponse.json()).code,
+            "PROJECT_SKILL_AUTHORIZATION_NOT_CONFIGURED"
+        );
+        assert.equal(
+            (await unauthenticatedSkillRemovalResponse.json()).code,
+            "UNAUTHENTICATED"
+        );
+        assert.equal(
+            (await authenticatedSkillRemovalResponse.json()).code,
             "PROJECT_SKILL_AUTHORIZATION_NOT_CONFIGURED"
         );
         assert.equal(databaseCalls, 0);
@@ -1191,9 +1320,22 @@ test("rejects legacy and malformed project identities, including during developm
             const response = await fetch(baseUrl, {
                 headers: { "x-test-identity": identityName }
             });
+            const skillRemovalResponse = await fetch(
+                `${baseUrl}/${validProjectId}/skills/${validProjectId}`,
+                {
+                    method: "DELETE",
+                    headers: { "x-test-identity": identityName }
+                }
+            );
 
             assert.equal(response.status, 401, `${identityName} must not authenticate`);
             assert.equal((await response.json()).code, "UNAUTHENTICATED");
+            assert.equal(
+                skillRemovalResponse.status,
+                401,
+                `${identityName} must not authorize skill removal`
+            );
+            assert.equal((await skillRemovalResponse.json()).code, "UNAUTHENTICATED");
         }
 
         const legacyCreateResponse = await fetch(baseUrl, {
@@ -1362,6 +1504,10 @@ test("keeps the explicit development bypass limited to unauthenticated project c
             headers: { "content-type": "application/json" },
             body: JSON.stringify(requestBody)
         });
+        const bypassSkillRemovalResponse = await fetch(
+            `${baseUrl}/${validProjectId}/skills/${validProjectId}`,
+            { method: "DELETE" }
+        );
 
         assert.equal(listResponse.status, 401);
         assert.equal(authenticatedCreateResponse.status, 503);
@@ -1370,6 +1516,7 @@ test("keeps the explicit development bypass limited to unauthenticated project c
             "PROJECT_CREATE_AUTHORIZATION_NOT_CONFIGURED"
         );
         assert.equal(bypassCreateResponse.status, 201);
+        assert.equal(bypassSkillRemovalResponse.status, 401);
         assert.equal(calls.length, 2);
         assert.deepEqual(calls, [
             ["employee.findUnique", validProjectId],

@@ -177,6 +177,8 @@ function createProjectSkillPrismaMock({
     skillError,
     createError,
     updateError,
+    deleteError,
+    deletedRequirement = { id: "project-skill-id" },
     updatedRequirement,
     requirements = [],
     requirementFindManyError,
@@ -198,6 +200,7 @@ function createProjectSkillPrismaMock({
         skillFindUnique: [],
         create: [],
         update: [],
+        delete: [],
         requirementFindMany: []
     };
     const prisma = {
@@ -241,6 +244,15 @@ function createProjectSkillPrismaMock({
                 }
 
                 return updatedRequirement ?? requirement;
+            },
+            async delete(args) {
+                calls.delete.push(args);
+
+                if (deleteError) {
+                    throw deleteError;
+                }
+
+                return deletedRequirement;
             },
             async findMany(args) {
                 calls.requirementFindMany.push(args);
@@ -1069,6 +1081,90 @@ test("propagates unexpected SkillSync requirement update errors", async () => {
         service.updateProjectSkill("project-id", "skill-id", {
             requiredCount: 4
         }),
+        (error) => error === databaseError
+    );
+});
+
+// Removing a requirement must touch only its junction row, not the referenced Skill or allocations.
+test("removes one requirement using its compound key and minimal selection", async () => {
+    let unrelatedDeleteCalls = 0;
+    const { prisma, calls } = createProjectSkillPrismaMock();
+    const service = createProjectService(prisma);
+
+    prisma.project.delete = async () => {
+        unrelatedDeleteCalls += 1;
+    };
+    prisma.skill.delete = async () => {
+        unrelatedDeleteCalls += 1;
+    };
+    prisma.employeeSkill = {
+        delete: async () => {
+            unrelatedDeleteCalls += 1;
+        }
+    };
+    prisma.employee = {
+        delete: async () => {
+            unrelatedDeleteCalls += 1;
+        }
+    };
+    prisma.allocation = {
+        delete: async () => {
+            unrelatedDeleteCalls += 1;
+        }
+    };
+
+    const result = await service.removeProjectSkill("project-id", "skill-id");
+
+    assert.deepEqual(result, { id: "project-skill-id" });
+    assert.deepEqual(calls.delete, [{
+        where: {
+            projectId_skillId: {
+                projectId: "project-id",
+                skillId: "skill-id"
+            }
+        },
+        select: { id: true }
+    }]);
+    assert.equal(calls.projectFindUnique.length, 0);
+    assert.equal(calls.skillFindUnique.length, 0);
+    assert.equal(unrelatedDeleteCalls, 0);
+});
+
+test("maps Prisma P2025 to a missing project skill requirement during removal", async () => {
+    const { prisma, calls } = createProjectSkillPrismaMock({
+        deleteError: Object.assign(new Error("record not found"), {
+            code: "P2025"
+        })
+    });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.removeProjectSkill("project-id", "skill-id"),
+        (error) => {
+            assert.ok(error instanceof ProjectServiceError);
+            assert.equal(error.statusCode, 404);
+            assert.equal(error.code, "PROJECT_SKILL_NOT_FOUND");
+            assert.equal(
+                error.message,
+                "The specified project skill requirement was not found."
+            );
+            return true;
+        }
+    );
+    assert.equal(calls.delete.length, 1);
+    assert.equal(calls.projectFindUnique.length, 0);
+    assert.equal(calls.skillFindUnique.length, 0);
+});
+
+test("propagates unexpected project skill removal database errors", async () => {
+    const databaseError = new Error("requirement removal failed");
+    const { prisma } = createProjectSkillPrismaMock({
+        deleteError: databaseError
+    });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.removeProjectSkill("project-id", "skill-id"),
         (error) => error === databaseError
     );
 });

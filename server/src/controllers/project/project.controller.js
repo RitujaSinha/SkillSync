@@ -444,3 +444,39 @@ export async function updateProjectSkill(req, res) {
         return sendProjectFailure(res, error, "skillUpdate");
     }
 }
+
+/**
+ * Removes one SkillSync project-skill junction row using the app-injected Prisma service.
+ * The existing route guard remains fail-closed; a successful DELETE uses 204 with no body by HTTP semantics.
+ */
+export async function removeProjectSkill(req, res) {
+    const validation = projectSkillParamsSchema.safeParse(req.params);
+
+    if (!validation.success) {
+        return sendValidationError(res, validation.error);
+    }
+
+    // Keep Prisma dependency injection consistent with the rest of SkillSync's project operations.
+    const service = getProjectService(req.app.locals.prisma, [
+        ["projectSkill", "delete"]
+    ]);
+
+    if (!service) {
+        return sendError(
+            res,
+            503,
+            "PRISMA_CLIENT_UNAVAILABLE",
+            "Project skill requirements are temporarily unavailable."
+        );
+    }
+
+    try {
+        await service.removeProjectSkill(
+            validation.data.id,
+            validation.data.skillId
+        );
+        return res.status(204).end();
+    } catch (error) {
+        return sendProjectFailure(res, error, "skillRemoval");
+    }
+}

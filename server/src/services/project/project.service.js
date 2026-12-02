@@ -385,6 +385,39 @@ export function createProjectService(prisma) {
             }
         },
 
+        /**
+         * Removes one SkillSync ProjectSkill junction row without changing its master Skill or allocations.
+         * ProjectSkill links Project to Skill, whose master record is also shared by employee requirements.
+         * Allocations belong to Project, not this junction row, so they remain unchanged.
+         * The composite selector is required because the pair uniquely identifies each requirement.
+         * Direct delete avoids an existence query; Prisma P2025 maps to 404 because no resource matched.
+         */
+        async removeProjectSkill(projectId, skillId) {
+            try {
+                return await prisma.projectSkill.delete({
+                    where: {
+                        projectId_skillId: {
+                            projectId,
+                            skillId
+                        }
+                    },
+                    select: {
+                        id: true
+                    }
+                });
+            } catch (error) {
+                if (error?.code === "P2025") {
+                    throw new ProjectServiceError(
+                        "The specified project skill requirement was not found.",
+                        404,
+                        "PROJECT_SKILL_NOT_FOUND"
+                    );
+                }
+
+                throw error;
+            }
+        },
+
         /** Returns one SkillSync project's requirements with stable skill ordering and safe nested fields. */
         async listProjectSkills(projectId) {
             const project = await prisma.project.findUnique({

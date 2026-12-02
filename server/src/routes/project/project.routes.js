@@ -6,6 +6,7 @@ import {
     getProjectById,
     listProjectSkills,
     listProjects,
+    removeProjectSkill,
     updateProject,
     updateProjectSkill
 } from "../../controllers/project/project.controller.js";
@@ -167,6 +168,8 @@ projectRouter.get("/:id/skills", requireProjectSkillReadAuthorization, listProje
 projectRouter.post("/:id/skills", requireProjectSkillWriteAuthorization, addProjectSkill);
 // SkillSync updates stay fail-closed until project-scoped write policy exists; read permission is insufficient.
 projectRouter.patch("/:id/skills/:skillId", requireProjectSkillWriteAuthorization, updateProjectSkill);
+// Reuse the skill-write guard so requirement removal receives the same fail-closed authorization checks.
+projectRouter.delete("/:id/skills/:skillId", requireProjectSkillWriteAuthorization, removeProjectSkill);
 // SkillSync project list and detail share visibility policy and must be scoped consistently.
 projectRouter.get("/", requireProjectReadAuthorization, listProjects);
 projectRouter.get("/:id", requireProjectReadAuthorization, getProjectById);
