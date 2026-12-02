@@ -116,7 +116,13 @@ export function createProjectService(prisma) {
         /**
          * Lists SkillSync projects and counts matches in parallel; independent queries may observe different snapshots.
          */
-        async listProjects({ page, limit }) {
+        async listProjects({
+            page,
+            limit,
+            priority,
+            sortBy = "createdAt",
+            sortOrder = "desc"
+        }) {
             const skip = (page - 1) * limit;
 
             if (!Number.isSafeInteger(skip) || skip > MAX_SUPPORTED_OFFSET) {
@@ -127,18 +133,37 @@ export function createProjectService(prisma) {
                 );
             }
 
+            const where = priority === undefined ? undefined : { priority };
+            // Prisma sorts before skip/take; fixed secondary keys make page order deterministic.
+            // PostgreSQL should order LOW, MEDIUM, HIGH, CRITICAL from the schema enum; verify during integration.
+            const orderBy = sortBy === "priority"
+                ? [
+                    { priority: sortOrder },
+                    { createdAt: "desc" },
+                    { id: "desc" }
+                ]
+                : [
+                    { createdAt: sortOrder },
+                    { id: "desc" }
+                ];
+            const findManyArgs = {
+                skip,
+                take: limit,
+                orderBy,
+                select: projectReadSelection
+            };
+
+            if (where) {
+                findManyArgs.where = where;
+            }
+
             // Separate queries may observe different snapshots while projects are changing.
+            // Apply the same optional filter to both queries so pagination totals match the listed set.
             const [projects, total] = await Promise.all([
-                prisma.project.findMany({
-                    skip,
-                    take: limit,
-                    orderBy: [
-                        { createdAt: "desc" },
-                        { id: "desc" }
-                    ],
-                    select: projectReadSelection
-                }),
-                prisma.project.count()
+                prisma.project.findMany(findManyArgs),
+                where
+                    ? prisma.project.count({ where })
+                    : prisma.project.count()
             ]);
 
             return {
@@ -186,6 +211,30 @@ export function createProjectService(prisma) {
                 return await prisma.project.update({
                     where: { id },
                     data,
+                    select: projectReadSelection
+                });
+            } catch (error) {
+                if (error?.code === "P2025") {
+                    throw new ProjectServiceError(
+                        "The specified project was not found.",
+                        404,
+                        "PROJECT_NOT_FOUND"
+                    );
+                }
+
+                throw error;
+            }
+        },
+
+        /**
+         * Changes only SkillSync project priority; allocations, status, progress, and deadlines stay independent.
+         * A direct update avoids an existence read, and P2025 means the requested project was not found.
+         */
+        async updateProjectPriority(projectId, priority) {
+            try {
+                return await prisma.project.update({
+                    where: { id: projectId },
+                    data: { priority },
                     select: projectReadSelection
                 });
             } catch (error) {

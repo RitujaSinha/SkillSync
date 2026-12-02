@@ -8,6 +8,7 @@ import {
     projectIdParamsSchema,
     projectListQuerySchema,
     projectSkillParamsSchema,
+    updateProjectPrioritySchema,
     updateProjectSkillSchema
 } from "../../validators/project/project.validator.js";
 
@@ -400,6 +401,91 @@ test("lists projects with pagination, stable sorting, and safe manager selection
     assert.deepEqual(calls.count[0], []);
 });
 
+test("applies the same priority filter to project results and their count", async () => {
+    const { prisma, calls } = createPrismaMock({
+        projects: [{ id: "high-priority-project" }],
+        total: 3
+    });
+    const service = createProjectService(prisma);
+
+    const result = await service.listProjects({
+        page: 2,
+        limit: 1,
+        priority: "HIGH"
+    });
+
+    assert.deepEqual(result.pagination, {
+        page: 2,
+        limit: 1,
+        total: 3,
+        totalPages: 3
+    });
+    assert.deepEqual(calls.findMany[0].where, { priority: "HIGH" });
+    assert.deepEqual(calls.count[0][0].where, calls.findMany[0].where);
+    assert.equal(calls.findMany[0].skip, 1);
+    assert.equal(calls.findMany[0].take, 1);
+});
+
+test("sorts priority in the database with deterministic secondary ordering", async () => {
+    for (const sortOrder of ["asc", "desc"]) {
+        const { prisma, calls } = createPrismaMock();
+        const service = createProjectService(prisma);
+
+        await service.listProjects({
+            page: 1,
+            limit: 10,
+            sortBy: "priority",
+            sortOrder
+        });
+
+        assert.deepEqual(calls.findMany[0].orderBy, [
+            { priority: sortOrder },
+            { createdAt: "desc" },
+            { id: "desc" }
+        ]);
+    }
+});
+
+test("sorts by createdAt with a deterministic ID tie-breaker", async () => {
+    const { prisma, calls } = createPrismaMock();
+    const service = createProjectService(prisma);
+
+    await service.listProjects({
+        page: 1,
+        limit: 10,
+        sortBy: "createdAt",
+        sortOrder: "asc"
+    });
+
+    assert.deepEqual(calls.findMany[0].orderBy, [
+        { createdAt: "asc" },
+        { id: "desc" }
+    ]);
+});
+
+test("returns correct pagination for an empty priority-filtered result", async () => {
+    const { prisma, calls } = createPrismaMock({ projects: [], total: 0 });
+    const service = createProjectService(prisma);
+
+    const result = await service.listProjects({
+        page: 3,
+        limit: 10,
+        priority: "CRITICAL"
+    });
+
+    assert.deepEqual(result, {
+        projects: [],
+        pagination: {
+            page: 3,
+            limit: 10,
+            total: 0,
+            totalPages: 0
+        }
+    });
+    assert.deepEqual(calls.findMany[0].where, { priority: "CRITICAL" });
+    assert.deepEqual(calls.count[0][0], { where: { priority: "CRITICAL" } });
+});
+
 test("returns an empty project list with zeroed pagination metadata", async () => {
     const { prisma, calls } = createPrismaMock();
     const service = createProjectService(prisma);
@@ -648,6 +734,72 @@ test("propagates unexpected project update database errors", async () => {
 
     await assert.rejects(
         service.updateProject("project-id", { title: "Updated" }),
+        (error) => error === databaseError
+    );
+});
+
+// Dedicated priority updates allowlist their only mutable field and leave related project state alone.
+test("updates only priority with the existing safe project selection", async () => {
+    const updatedProject = { id: "project-id", priority: "CRITICAL" };
+    const { prisma, calls } = createPrismaMock({ updatedProject });
+    const service = createProjectService(prisma);
+
+    const result = await service.updateProjectPriority("project-id", "CRITICAL");
+
+    assert.equal(result, updatedProject);
+    assert.deepEqual(calls.update, [{
+        where: { id: "project-id" },
+        data: { priority: "CRITICAL" },
+        select: {
+            id: true,
+            title: true,
+            description: true,
+            status: true,
+            priority: true,
+            startDate: true,
+            deadline: true,
+            progress: true,
+            managerId: true,
+            createdAt: true,
+            updatedAt: true,
+            manager: {
+                select: {
+                    id: true,
+                    fullName: true,
+                    designation: true
+                }
+            }
+        }
+    }]);
+    assert.equal(calls.projectFindUnique.length, 0);
+});
+
+test("maps Prisma P2025 to project not found during priority update", async () => {
+    const { prisma } = createPrismaMock({
+        updateError: Object.assign(new Error("Record not found"), {
+            code: "P2025"
+        })
+    });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.updateProjectPriority("missing-project", "HIGH"),
+        (error) => {
+            assert.ok(error instanceof ProjectServiceError);
+            assert.equal(error.statusCode, 404);
+            assert.equal(error.code, "PROJECT_NOT_FOUND");
+            return true;
+        }
+    );
+});
+
+test("propagates unexpected priority update database errors", async () => {
+    const databaseError = new Error("priority update failed");
+    const { prisma } = createPrismaMock({ updateError: databaseError });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.updateProjectPriority("project-id", "HIGH"),
         (error) => error === databaseError
     );
 });
@@ -1276,19 +1428,53 @@ test("propagates unexpected requirement retrieval errors", async () => {
     );
 });
 
-// SkillSync validator tests cover query conversion, UUID identity, and strict partial skill updates.
+// SkillSync validator tests cover pagination, priority sorting/filtering, UUIDs, and strict updates.
 test("validates and converts pagination query values with defaults", () => {
     assert.deepEqual(projectListQuerySchema.parse({}), {
         page: 1,
-        limit: 10
+        limit: 10,
+        sortBy: "createdAt",
+        sortOrder: "desc"
     });
     assert.deepEqual(projectListQuerySchema.parse({
         page: "3",
-        limit: "25"
+        limit: "25",
+        priority: "HIGH",
+        sortBy: "priority",
+        sortOrder: "asc"
     }), {
         page: 3,
-        limit: 25
+        limit: 25,
+        priority: "HIGH",
+        sortBy: "priority",
+        sortOrder: "asc"
     });
+});
+
+test("validates supported project priorities and sorting query values", () => {
+    for (const priority of ["LOW", "MEDIUM", "HIGH", "CRITICAL"]) {
+        assert.equal(
+            projectListQuerySchema.safeParse({ priority }).success,
+            true,
+            `expected ${priority} to be accepted`
+        );
+    }
+
+    for (const query of [
+        { priority: "URGENT" },
+        { priority: null },
+        { sortBy: "title" },
+        { sortBy: "priority desc" },
+        { sortOrder: "random" },
+        { sortOrder: ["asc"] },
+        { unexpected: "value" }
+    ]) {
+        assert.equal(
+            projectListQuerySchema.safeParse(query).success,
+            false,
+            `expected ${JSON.stringify(query)} to be rejected`
+        );
+    }
 });
 
 test("rejects invalid pagination values and limits above 100", () => {
@@ -1330,6 +1516,33 @@ test("validates project ID parameters as UUIDs", () => {
         projectIdParamsSchema.safeParse({ id: "not-a-uuid" }).success,
         false
     );
+});
+
+test("validates dedicated SkillSync project priority updates strictly", () => {
+    for (const priority of ["LOW", "MEDIUM", "HIGH", "CRITICAL"]) {
+        assert.deepEqual(
+            updateProjectPrioritySchema.parse({ priority }),
+            { priority }
+        );
+    }
+
+    for (const body of [
+        {},
+        { priority: null },
+        { priority: "URGENT" },
+        { priority: "high" },
+        { priority: "HIGH", title: "Not allowed" },
+        { priority: "HIGH", managerId: "c727c26e-9c70-4b99-99fd-d738a967f214" },
+        { priority: "HIGH", status: "COMPLETED" },
+        { priority: "HIGH", progress: 100 },
+        { priority: "HIGH", deadline: "2027-01-01T00:00:00.000Z" }
+    ]) {
+        assert.equal(
+            updateProjectPrioritySchema.safeParse(body).success,
+            false,
+            `expected ${JSON.stringify(body)} to be rejected`
+        );
+    }
 });
 
 // This verifies the SkillSync PATCH schema stays partial and independent of POST defaults.

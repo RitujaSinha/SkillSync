@@ -7,7 +7,9 @@ const isoDateTime = z.iso.datetime({ offset: true })
         message: "Must be a valid ISO date-time."
     });
 
-    /** Validates and normalizes the allowlisted fields accepted when creating a SkillSync project. */
+const projectPrioritySchema = z.enum(["LOW", "MEDIUM", "HIGH", "CRITICAL"]);
+
+/** Validates and normalizes the allowlisted fields accepted when creating a SkillSync project. */
 export const createProjectSchema = z.object({
     title: z.string()
         .trim()
@@ -16,8 +18,7 @@ export const createProjectSchema = z.object({
     description: z.string()
         .trim()
         .min(1, "Description must not be blank."),
-    priority: z.enum(["LOW", "MEDIUM", "HIGH", "CRITICAL"])
-        .default("MEDIUM"),
+    priority: projectPrioritySchema.default("MEDIUM"),
     startDate: isoDateTime,
     deadline: isoDateTime,
     managerId: z.uuid()
@@ -40,7 +41,10 @@ export const projectListQuerySchema = z.object({
     page: positiveIntegerQuery.optional().transform((value) => value ?? 1),
     limit: positiveIntegerQuery.optional()
         .transform((value) => value ?? 10)
-        .pipe(z.number().max(100, "Limit must be at most 100."))
+        .pipe(z.number().max(100, "Limit must be at most 100.")),
+    priority: projectPrioritySchema.optional(),
+    sortBy: z.enum(["createdAt", "priority"]).default("createdAt"),
+    sortOrder: z.enum(["asc", "desc"]).default("desc")
 }).strict().superRefine(({ page, limit }, context) => {
     const skip = (page - 1) * limit;
 
@@ -81,6 +85,13 @@ export const updateProjectSchema = z.object({
         message: "At least one updatable field is required."
     }
 );
+
+/**
+ * Allows only one explicit SkillSync priority change; strict parsing prevents unrelated project edits.
+ */
+export const updateProjectPrioritySchema = z.object({
+    priority: projectPrioritySchema
+}).strict();
 
 /** Shares SkillSync skill-requirement constraints without coupling PATCH to creation defaults. */
 const projectSkillFields = {

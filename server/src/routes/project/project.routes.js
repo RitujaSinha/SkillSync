@@ -8,6 +8,7 @@ import {
     listProjects,
     removeProjectSkill,
     updateProject,
+    updateProjectPriority,
     updateProjectSkill
 } from "../../controllers/project/project.controller.js";
 
@@ -174,6 +175,8 @@ projectRouter.delete("/:id/skills/:skillId", requireProjectSkillWriteAuthorizati
 projectRouter.get("/", requireProjectReadAuthorization, listProjects);
 projectRouter.get("/:id", requireProjectReadAuthorization, getProjectById);
 // SkillSync project-wide updates and deletion retain distinct authorization policies.
+// Priority writes reuse project-update authorization and remain unavailable until policy is configured.
+projectRouter.patch("/:id/priority", requireProjectUpdateAuthorization, updateProjectPriority);
 projectRouter.patch("/:id", requireProjectUpdateAuthorization, updateProject);
 projectRouter.delete("/:id", requireProjectDeleteAuthorization, deleteProject);
 

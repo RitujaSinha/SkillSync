@@ -5,6 +5,7 @@ import {
     projectListQuerySchema,
     projectSkillParamsSchema,
     updateProjectSchema,
+    updateProjectPrioritySchema,
     updateProjectSkillSchema
 } from "../../validators/project/project.validator.js";
 import {
@@ -285,6 +286,52 @@ export async function updateProject(req, res) {
         });
     } catch (error) {
         return sendProjectFailure(res, error, "update");
+    }
+}
+
+/**
+ * Validates SkillSync's dedicated priority update and delegates through the injected project service.
+ * The strict body schema prevents this endpoint from changing fields governed by other project operations.
+ */
+export async function updateProjectPriority(req, res) {
+    const paramsValidation = projectIdParamsSchema.safeParse(req.params);
+
+    if (!paramsValidation.success) {
+        return sendValidationError(res, paramsValidation.error);
+    }
+
+    const bodyValidation = updateProjectPrioritySchema.safeParse(req.body);
+
+    if (!bodyValidation.success) {
+        return sendValidationError(res, bodyValidation.error);
+    }
+
+    const service = getProjectService(req.app.locals.prisma, [
+        ["project", "update"]
+    ]);
+
+    if (!service) {
+        return sendError(
+            res,
+            503,
+            "PRISMA_CLIENT_UNAVAILABLE",
+            "Project updates are temporarily unavailable."
+        );
+    }
+
+    try {
+        const project = await service.updateProjectPriority(
+            paramsValidation.data.id,
+            bodyValidation.data.priority
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: "Project priority updated successfully.",
+            data: { project }
+        });
+    } catch (error) {
+        return sendProjectFailure(res, error, "priorityUpdate");
     }
 }
 

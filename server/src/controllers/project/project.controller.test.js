@@ -10,6 +10,7 @@ import {
     listProjects,
     removeProjectSkill,
     updateProject,
+    updateProjectPriority,
     updateProjectSkill
 } from "./project.controller.js";
 import projectRouter from "../../routes/project/project.routes.js";
@@ -271,6 +272,42 @@ test("returns a successful project listing from the controller", async () => {
     });
 });
 
+test("passes priority filtering and sorting through the project-list controller", async () => {
+    let findManyArgs;
+    let countArgs;
+    const req = createRequest({
+        query: {
+            priority: "HIGH",
+            sortBy: "priority",
+            sortOrder: "asc"
+        },
+        prisma: {
+            project: {
+                async findMany(args) {
+                    findManyArgs = args;
+                    return [];
+                },
+                async count(...args) {
+                    countArgs = args;
+                    return 0;
+                }
+            }
+        }
+    });
+    const res = createResponse();
+
+    await listProjects(req, res);
+
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(findManyArgs.where, { priority: "HIGH" });
+    assert.deepEqual(findManyArgs.orderBy, [
+        { priority: "asc" },
+        { createdAt: "desc" },
+        { id: "desc" }
+    ]);
+    assert.deepEqual(countArgs, [{ where: { priority: "HIGH" } }]);
+});
+
 test("returns a successful project detail from the controller", async () => {
     const project = {
         id: validProjectId,
@@ -470,6 +507,91 @@ test("returns 404 for Prisma P2025 during project update", async () => {
 
     assert.equal(res.statusCode, 404);
     assert.equal(res.body.code, "PROJECT_NOT_FOUND");
+});
+
+test("returns the updated project from the dedicated priority endpoint", async () => {
+    const updatedProject = {
+        id: validProjectId,
+        title: "ResourceFlow",
+        priority: "HIGH"
+    };
+    const calls = [];
+    const req = createRequest({
+        params: { id: validProjectId },
+        body: { priority: "HIGH" },
+        prisma: {
+            project: {
+                async update(args) {
+                    calls.push(args);
+                    return updatedProject;
+                }
+            }
+        }
+    });
+    const res = createResponse();
+
+    await updateProjectPriority(req, res);
+
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.body, {
+        success: true,
+        message: "Project priority updated successfully.",
+        data: { project: updatedProject }
+    });
+    assert.deepEqual(calls.map(({ where, data }) => ({ where, data })), [{
+        where: { id: validProjectId },
+        data: { priority: "HIGH" }
+    }]);
+});
+
+test("rejects invalid project IDs and priority update bodies", async () => {
+    const requests = [
+        { params: { id: "invalid-id" }, body: { priority: "HIGH" } },
+        { params: { id: validProjectId }, body: {} },
+        { params: { id: validProjectId }, body: { priority: null } },
+        { params: { id: validProjectId }, body: { priority: "URGENT" } },
+        { params: { id: validProjectId }, body: { priority: "HIGH", title: "No" } },
+        { params: { id: validProjectId }, body: { priority: "HIGH", status: "DONE" } }
+    ];
+
+    for (const { params, body } of requests) {
+        let updateCalls = 0;
+        const req = createRequest({
+            params,
+            body,
+            prisma: {
+                project: {
+                    async update() {
+                        updateCalls += 1;
+                        return {};
+                    }
+                }
+            }
+        });
+        const res = createResponse();
+
+        await updateProjectPriority(req, res);
+
+        assert.equal(res.statusCode, 400);
+        assert.equal(res.body.code, "VALIDATION_ERROR");
+        assert.equal(updateCalls, 0);
+    }
+});
+
+test("returns 503 when Prisma or project.update is unavailable for priority changes", async () => {
+    for (const prisma of [undefined, { project: {} }, { project: { update: null } }]) {
+        const req = createRequest({
+            params: { id: validProjectId },
+            body: { priority: "HIGH" },
+            prisma
+        });
+        const res = createResponse();
+
+        await updateProjectPriority(req, res);
+
+        assert.equal(res.statusCode, 503);
+        assert.equal(res.body.code, "PRISMA_CLIENT_UNAVAILABLE");
+    }
 });
 
 // SkillSync project-delete tests check no-content success and guarded failure responses.
@@ -1141,6 +1263,14 @@ test("retrieval and update authorization remain fail-closed with creation bypass
             },
             body: patchBody
         });
+        const priorityUrl = `${patchUrl}/priority`;
+        const unauthenticatedPriorityResponse = await fetch(priorityUrl, {
+            method: "PATCH"
+        });
+        const authenticatedPriorityResponse = await fetch(priorityUrl, {
+            method: "PATCH",
+            headers: { "x-test-authenticated": "true" }
+        });
         const unauthenticatedDeleteResponse = await fetch(patchUrl, {
             method: "DELETE"
         });
@@ -1199,6 +1329,8 @@ test("retrieval and update authorization remain fail-closed with creation bypass
         assert.equal(authenticatedDetailResponse.status, 503);
         assert.equal(unauthenticatedPatchResponse.status, 401);
         assert.equal(authenticatedPatchResponse.status, 503);
+        assert.equal(unauthenticatedPriorityResponse.status, 401);
+        assert.equal(authenticatedPriorityResponse.status, 503);
         assert.equal(unauthenticatedDeleteResponse.status, 401);
         assert.equal(authenticatedDeleteResponse.status, 503);
         assert.equal(unauthenticatedSkillResponse.status, 401);
@@ -1223,6 +1355,14 @@ test("retrieval and update authorization remain fail-closed with creation bypass
         );
         assert.equal(
             (await authenticatedPatchResponse.json()).code,
+            "PROJECT_UPDATE_AUTHORIZATION_NOT_CONFIGURED"
+        );
+        assert.equal(
+            (await unauthenticatedPriorityResponse.json()).code,
+            "UNAUTHENTICATED"
+        );
+        assert.equal(
+            (await authenticatedPriorityResponse.json()).code,
             "PROJECT_UPDATE_AUTHORIZATION_NOT_CONFIGURED"
         );
         assert.equal(
@@ -1327,6 +1467,13 @@ test("rejects legacy and malformed project identities, including during developm
                     headers: { "x-test-identity": identityName }
                 }
             );
+            const priorityUpdateResponse = await fetch(
+                `${baseUrl}/${validProjectId}/priority`,
+                {
+                    method: "PATCH",
+                    headers: { "x-test-identity": identityName }
+                }
+            );
 
             assert.equal(response.status, 401, `${identityName} must not authenticate`);
             assert.equal((await response.json()).code, "UNAUTHENTICATED");
@@ -1336,6 +1483,12 @@ test("rejects legacy and malformed project identities, including during developm
                 `${identityName} must not authorize skill removal`
             );
             assert.equal((await skillRemovalResponse.json()).code, "UNAUTHENTICATED");
+            assert.equal(
+                priorityUpdateResponse.status,
+                401,
+                `${identityName} must not authorize priority updates`
+            );
+            assert.equal((await priorityUpdateResponse.json()).code, "UNAUTHENTICATED");
         }
 
         const legacyCreateResponse = await fetch(baseUrl, {
@@ -1508,6 +1661,10 @@ test("keeps the explicit development bypass limited to unauthenticated project c
             `${baseUrl}/${validProjectId}/skills/${validProjectId}`,
             { method: "DELETE" }
         );
+        const bypassPriorityUpdateResponse = await fetch(
+            `${baseUrl}/${validProjectId}/priority`,
+            { method: "PATCH" }
+        );
 
         assert.equal(listResponse.status, 401);
         assert.equal(authenticatedCreateResponse.status, 503);
@@ -1517,6 +1674,7 @@ test("keeps the explicit development bypass limited to unauthenticated project c
         );
         assert.equal(bypassCreateResponse.status, 201);
         assert.equal(bypassSkillRemovalResponse.status, 401);
+        assert.equal(bypassPriorityUpdateResponse.status, 401);
         assert.equal(calls.length, 2);
         assert.deepEqual(calls, [
             ["employee.findUnique", validProjectId],
