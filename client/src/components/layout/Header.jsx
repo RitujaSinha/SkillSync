@@ -1,11 +1,12 @@
 function Header({
     title,
+    activePage,
     onMenuClick,
-    onNotificationsClick
+    onNotificationsClick,
+    onAuthClick
 }) {
     return (
         <header className="app-header">
-
             <div className="header-actions">
                 <button
                     className="mobile-menu"
@@ -33,8 +34,16 @@ function Header({
                 >
                     ♢ Alerts
                 </button>
-            </div>
 
+                <button
+                    onClick={onAuthClick}
+                    className="primary-button"
+                >
+                    {activePage === "auth"
+                        ? "Workspace"
+                        : "Sign In"}
+                </button>
+            </div>
         </header>
     );
 }

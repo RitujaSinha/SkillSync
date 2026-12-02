@@ -1,34 +1,11 @@
 const navigation = [
-    {
-        id: "analytics",
-        label: "Command Center",
-        icon: "\u25C8"
-    },
-    {
-        id: "projects",
-        label: "Project Management",
-        icon: "\u25A6"
-    },
-    {
-        id: "history",
-        label: "Project History",
-        icon: "\u25F7"
-    },
-    {
-        id: "admin",
-        label: "Administration",
-        icon: "\u2699"
-    },
-    {
-        id: "manager",
-        label: "Manager Hub",
-        icon: "\u25A3"
-    },
-    {
-        id: "notifications",
-        label: "Alert Center",
-        icon: "\u2662"
-    }
+    { id: "analytics", label: "Command Center", icon: "◈" },
+    { id: "projects", label: "Project Management", icon: "▦" },
+    { id: "employees", label: "Employee Directory", icon: "♙" },
+    { id: "history", label: "Project History", icon: "◷" },
+    { id: "admin", label: "Administration", icon: "⚙" },
+    { id: "manager", label: "Manager Hub", icon: "▣" },
+    { id: "notifications", label: "Alert Center", icon: "♢" }
 ];
 
 function Sidebar({
@@ -40,58 +17,59 @@ function Sidebar({
     return (
         <>
             {isOpen && (
-                <button
-                    className="sidebar-overlay"
+                <div
+                    className="fixed inset-0 z-40 bg-black/60 lg:hidden"
                     onClick={onClose}
-                    aria-label="Close navigation"
                 />
             )}
 
-            <aside className={`sidebar ${isOpen ? "open" : ""}`}>
-                <div className="brand">
-                    <div className="brand-name">
-                        SKILLSYNC
-                    </div>
+            <aside
+                className={`
+                    fixed inset-y-0 left-0 z-50
+                    flex w-[250px] flex-col
+                    border-r border-[var(--border)]
+                    bg-[var(--bg-secondary)]
+                    transition-transform duration-300
+                    lg:static lg:translate-x-0
+                    ${isOpen ? "translate-x-0" : "-translate-x-full"}
+                `}
+            >
+                <div className="border-b border-[var(--border)] p-6">
+                    <h2 className="text-2xl font-bold text-amber-500">
+                        SkillSync
+                    </h2>
 
-                    <div className="brand-tagline">
+                    <p className="mt-1 text-xs text-[var(--text-secondary)]">
                         Forge Your Workforce
-                    </div>
+                    </p>
                 </div>
 
-                <div className="nav-label">
-                    Workspace
-                </div>
-
-                <nav className="sidebar-nav">
-                    {navigation.map(item => (
+                <nav className="flex flex-1 flex-col gap-2 p-4">
+                    {navigation.map((item) => (
                         <button
                             key={item.id}
-                            className={`nav-item ${
-                                activePage === item.id ? "active" : ""
-                            }`}
-                            aria-current={
-                                activePage === item.id ? "page" : undefined
-                            }
+                            type="button"
                             onClick={() => {
                                 onNavigate(item.id);
                                 onClose();
                             }}
+                            className={`
+                                flex items-center gap-3
+                                rounded-lg px-4 py-3
+                                text-left text-sm
+                                transition-colors
+                                ${
+                                    activePage === item.id
+                                        ? "bg-amber-500/15 text-amber-500"
+                                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                                }
+                            `}
                         >
-                            <span
-                                className="nav-icon"
-                                aria-hidden="true"
-                            >
-                                {item.icon}
-                            </span>
-
-                            {item.label}
+                            <span>{item.icon}</span>
+                            <span>{item.label}</span>
                         </button>
                     ))}
                 </nav>
-
-                <div className="sidebar-footer">
-                    SKILLSYNC · WORKSPACE
-                </div>
             </aside>
         </>
     );

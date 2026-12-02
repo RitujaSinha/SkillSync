@@ -8,6 +8,7 @@ import AdminPanel from "./pages/AdminPanel.jsx";
 import ManagerDashboard from "./pages/ManagerDashboard.jsx";
 import NotificationPanel from "./pages/NotificationPanel.jsx";
 import ProjectManagement from "./pages/ProjectManagement.jsx";
+import AuthPage from "./pages/AuthPage.jsx";
 
 const pages = {
     analytics: AnalyticsDashboard,
@@ -18,10 +19,14 @@ const pages = {
     notifications: NotificationPanel
 };
 
-function App() {
-    const [activePage, setActivePage] = useState("projects");
+export default function App() {
+    const [activePage, setActivePage] = useState("auth");
 
-    const ActivePage = pages[activePage];
+    if (activePage === "auth") {
+        return <AuthPage />;
+    }
+
+    const ActivePage = pages[activePage] || ProjectManagement;
 
     return (
         <DashboardLayout
@@ -32,5 +37,3 @@ function App() {
         </DashboardLayout>
     );
 }
-
-export default App;
