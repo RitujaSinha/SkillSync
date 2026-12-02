@@ -30,24 +30,41 @@ const AnalyticsDashboard = () => {
     }, []);
 
     if (loading) {
-        return <p>Loading analytics...</p>;
+        return (
+            <main className="mx-auto w-full max-w-[1380px] px-4 py-8 text-[#d3bda1] sm:px-7 lg:px-10">
+                <p className="rounded-xl border border-[#3d2c20] bg-[#1b120e] p-6">Loading analytics…</p>
+            </main>
+        );
     }
 
     if (error) {
-        return <p>Error: {error}</p>;
+        return (
+            <main className="mx-auto w-full max-w-[1380px] px-4 py-8 sm:px-7 lg:px-10">
+                <p role="alert" className="rounded-xl border border-red-900 bg-red-950/40 p-5 text-sm text-red-200">Error: {error}</p>
+            </main>
+        );
     }
 
     return (
-        <div>
-            <h1>SkillSync Analytics Dashboard</h1>
-
-            <p>Total Projects: {analytics.totalProjects}</p>
-            <p>Completed: {analytics.completedProjects}</p>
-            <p>In Progress: {analytics.inProgressProjects}</p>
-            <p>Pending: {analytics.pendingProjects}</p>
-            <p>Overdue: {analytics.overdueProjects}</p>
-            <p>Completion Rate: {analytics.completionRate}%</p>
-        </div>
+        <main className="mx-auto w-full max-w-[1380px] px-4 py-8 text-[#e8dccb] sm:px-7 lg:px-10">
+            <p className="text-[10px] font-bold tracking-[0.22em] text-[#e0a121]">WORKFORCE INTELLIGENCE</p>
+            <h2 className="mb-6 mt-1 font-serif text-4xl text-[#efe3d2]">Analytics overview</h2>
+            <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                {[
+                    ["Total projects", analytics.totalProjects],
+                    ["Completed", analytics.completedProjects],
+                    ["In progress", analytics.inProgressProjects],
+                    ["Pending", analytics.pendingProjects],
+                    ["Overdue", analytics.overdueProjects],
+                    ["Completion rate", `${analytics.completionRate}%`]
+                ].map(([label, value]) => (
+                    <article key={label} className="rounded-xl border border-[#3d2c20] bg-gradient-to-br from-[#1d130e] to-[#170f0b] p-5">
+                        <p className="text-xs text-[#9c8874]">{label}</p>
+                        <p className="mt-2 font-serif text-3xl text-[#efe3d2]">{value}</p>
+                    </article>
+                ))}
+            </section>
+        </main>
     );
 };
 

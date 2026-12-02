@@ -5,7 +5,7 @@ import cookieParser from "cookie-parser";
 import rateLimit from "express-rate-limit";
 import authRoutes from "./routes/auth/auth.routes.js";
 import employeeRoutes from "./routes/employee/employee.routes.js";
-// import projectRouter from "./routes/project.routes.js";
+import projectRouter from "./routes/project/project.routes.js";
 // import analyticsRoutes from "./routes/analytics/analytics.routes.js";
 // import historyRoutes from "./routes/project/history.routes.js";
 // import adminRoutes from "./routes/admin/admin.routes.js";
@@ -35,7 +35,8 @@ app.use(cookieParser());
 // Routes
 app.use("/api/auth", authRoutes);
 app.use("/api/employees", employeeRoutes);
-// app.use("/api/projects", projectRouter);
+// Mount SkillSync project CRUD endpoints with their route-level validation and authorization guards.
+app.use("/api/projects", projectRouter);
 
 app.get("/api/health", (req, res) => {
   res.status(200).json({
