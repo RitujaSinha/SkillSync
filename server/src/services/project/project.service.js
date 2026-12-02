@@ -1,3 +1,5 @@
+import { calculateDeadlineInfo } from "../../utils/project/deadline.utils.js";
+
 /** Carries safe API status and code values from SkillSync service operations to the controller. */
 export class ProjectServiceError extends Error {
     constructor(message, statusCode, code) {
@@ -224,6 +226,100 @@ export function createProjectService(prisma) {
 
                 throw error;
             }
+        },
+
+        /**
+         * Validates against the stored startDate, which is authoritative and cannot come from the request.
+         * The conditional write protects the checked startDate/status from becoming stale, but
+         * simultaneous deadline edits can still be last-write-wins; allocations remain untouched.
+         */
+        async updateProjectDeadline(projectId, deadline) {
+            const project = await prisma.project.findUnique({
+                where: { id: projectId },
+                select: {
+                    id: true,
+                    startDate: true,
+                    status: true
+                }
+            });
+
+            if (!project) {
+                throw new ProjectServiceError(
+                    "The specified project was not found.",
+                    404,
+                    "PROJECT_NOT_FOUND"
+                );
+            }
+
+            if (project.status === "COMPLETED") {
+                throw new ProjectServiceError(
+                    "A completed project deadline cannot be changed.",
+                    409,
+                    "PROJECT_ALREADY_COMPLETED"
+                );
+            }
+
+            // Both Dates represent UTC instants, so comparison enforces the exact stored start boundary.
+            if (deadline < project.startDate) {
+                throw new ProjectServiceError(
+                    "The project deadline must not precede its start date.",
+                    422,
+                    "INVALID_PROJECT_DEADLINE"
+                );
+            }
+
+            try {
+                return await prisma.project.update({
+                    where: {
+                        id: projectId,
+                        startDate: project.startDate,
+                        status: { not: "COMPLETED" }
+                    },
+                    data: { deadline },
+                    select: projectReadSelection
+                });
+            } catch (error) {
+                if (error?.code === "P2025") {
+                    throw new ProjectServiceError(
+                        "The project changed while its deadline was being updated. Retry the request.",
+                        409,
+                        "PROJECT_DEADLINE_UPDATE_CONFLICT"
+                    );
+                }
+
+                throw error;
+            }
+        },
+
+        /**
+         * Reads only the project fields needed to calculate current SkillSync deadline information.
+         * The injected clock makes derived results deterministic; no classification is persisted.
+         */
+        async getProjectDeadlineInfo(projectId, now = new Date()) {
+            const project = await prisma.project.findUnique({
+                where: { id: projectId },
+                select: {
+                    id: true,
+                    startDate: true,
+                    deadline: true,
+                    status: true
+                }
+            });
+
+            if (!project) {
+                throw new ProjectServiceError(
+                    "The specified project was not found.",
+                    404,
+                    "PROJECT_NOT_FOUND"
+                );
+            }
+
+            return {
+                projectId: project.id,
+                startDate: project.startDate,
+                projectStatus: project.status,
+                ...calculateDeadlineInfo(project.deadline, project.status, now)
+            };
         },
 
         /**

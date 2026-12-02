@@ -6,6 +6,7 @@ import {
     projectSkillParamsSchema,
     updateProjectSchema,
     updateProjectPrioritySchema,
+    updateProjectDeadlineSchema,
     updateProjectSkillSchema
 } from "../../validators/project/project.validator.js";
 import {
@@ -286,6 +287,86 @@ export async function updateProject(req, res) {
         });
     } catch (error) {
         return sendProjectFailure(res, error, "update");
+    }
+}
+
+/**
+ * Validates SkillSync deadline input and uses stored project data to enforce its start-date constraint.
+ * The existing project-update authorization remains fail-closed for this write.
+ */
+export async function updateProjectDeadline(req, res) {
+    const paramsValidation = projectIdParamsSchema.safeParse(req.params);
+
+    if (!paramsValidation.success) {
+        return sendValidationError(res, paramsValidation.error);
+    }
+
+    const bodyValidation = updateProjectDeadlineSchema.safeParse(req.body);
+
+    if (!bodyValidation.success) {
+        return sendValidationError(res, bodyValidation.error);
+    }
+
+    const service = getProjectService(req.app.locals.prisma, [
+        ["project", "findUnique"],
+        ["project", "update"]
+    ]);
+
+    if (!service) {
+        return sendError(
+            res,
+            503,
+            "PRISMA_CLIENT_UNAVAILABLE",
+            "Project updates are temporarily unavailable."
+        );
+    }
+
+    try {
+        const project = await service.updateProjectDeadline(
+            paramsValidation.data.id,
+            bodyValidation.data.deadline
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: "Project deadline updated successfully.",
+            data: { project }
+        });
+    } catch (error) {
+        return sendProjectFailure(res, error, "deadlineUpdate");
+    }
+}
+
+/** Returns current, derived SkillSync deadline information for a validated project UUID. */
+export async function getProjectDeadlineInfo(req, res) {
+    const validation = projectIdParamsSchema.safeParse(req.params);
+
+    if (!validation.success) {
+        return sendValidationError(res, validation.error);
+    }
+
+    const service = getProjectService(req.app.locals.prisma, [
+        ["project", "findUnique"]
+    ]);
+
+    if (!service) {
+        return sendError(
+            res,
+            503,
+            "PRISMA_CLIENT_UNAVAILABLE",
+            "Project data is temporarily unavailable."
+        );
+    }
+
+    try {
+        const deadlineInfo = await service.getProjectDeadlineInfo(validation.data.id);
+
+        return res.status(200).json({
+            success: true,
+            data: { deadlineInfo }
+        });
+    } catch (error) {
+        return sendProjectFailure(res, error, "deadlineRetrieval");
     }
 }
 

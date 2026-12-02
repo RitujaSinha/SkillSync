@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-/** Converts SkillSync ISO date-time input to Date values and rejects invalid timestamps. */
+/** Converts offset-qualified SkillSync ISO timestamps into JavaScript Date instants and rejects invalid times. */
 const isoDateTime = z.iso.datetime({ offset: true })
     .transform((value) => new Date(value))
     .refine((value) => Number.isFinite(value.getTime()), {
@@ -91,6 +91,13 @@ export const updateProjectSchema = z.object({
  */
 export const updateProjectPrioritySchema = z.object({
     priority: projectPrioritySchema
+}).strict();
+
+/**
+ * Accepts an offset-qualified ISO timestamp and prevents deadline requests from changing other fields.
+ */
+export const updateProjectDeadlineSchema = z.object({
+    deadline: isoDateTime
 }).strict();
 
 /** Shares SkillSync skill-requirement constraints without coupling PATCH to creation defaults. */

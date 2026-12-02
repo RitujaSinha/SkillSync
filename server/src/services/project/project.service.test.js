@@ -9,8 +9,10 @@ import {
     projectListQuerySchema,
     projectSkillParamsSchema,
     updateProjectPrioritySchema,
+    updateProjectDeadlineSchema,
     updateProjectSkillSchema
 } from "../../validators/project/project.validator.js";
+import { calculateDeadlineInfo } from "../../utils/project/deadline.utils.js";
 
 const projectInput = {
     title: "ResourceFlow rollout",
@@ -734,6 +736,256 @@ test("propagates unexpected project update database errors", async () => {
 
     await assert.rejects(
         service.updateProject("project-id", { title: "Updated" }),
+        (error) => error === databaseError
+    );
+});
+
+// Deadline validation reads only the stored fields needed by its conditional update.
+test("updates a deadline with its validated start date and active-status conditions", async () => {
+    const projectId = "project-id";
+    const startDate = new Date("2026-01-01T10:00:00.000Z");
+    const deadline = new Date("2026-02-01T10:00:00.000Z");
+    const updatedProject = { id: projectId, deadline };
+    const { prisma, calls } = createPrismaMock({
+        projectById: { id: projectId, startDate, status: "IN_PROGRESS" },
+        updatedProject
+    });
+    const service = createProjectService(prisma);
+
+    const result = await service.updateProjectDeadline(projectId, deadline);
+
+    assert.equal(result, updatedProject);
+    assert.deepEqual(calls.projectFindUnique, [{
+        where: { id: projectId },
+        select: {
+            id: true,
+            startDate: true,
+            status: true
+        }
+    }]);
+    assert.deepEqual(calls.update, [{
+        where: {
+            id: projectId,
+            startDate,
+            status: { not: "COMPLETED" }
+        },
+        data: { deadline },
+        select: {
+            id: true,
+            title: true,
+            description: true,
+            status: true,
+            priority: true,
+            startDate: true,
+            deadline: true,
+            progress: true,
+            managerId: true,
+            createdAt: true,
+            updatedAt: true,
+            manager: {
+                select: {
+                    id: true,
+                    fullName: true,
+                    designation: true
+                }
+            }
+        }
+    }]);
+});
+
+test("allows a deadline equal to startDate and a past deadline after startDate", async () => {
+    const projectId = "project-id";
+    const startDate = new Date("2026-01-01T10:00:00.000Z");
+
+    for (const deadline of [
+        startDate,
+        new Date("2026-01-02T10:00:00.000Z")
+    ]) {
+        const { prisma, calls } = createPrismaMock({
+            projectById: { id: projectId, startDate, status: "PLANNING" },
+            updatedProject: { id: projectId, deadline }
+        });
+        const service = createProjectService(prisma);
+
+        await service.updateProjectDeadline(projectId, deadline);
+
+        assert.deepEqual(calls.update[0].data, { deadline });
+    }
+});
+
+test("rejects a deadline earlier than the stored startDate without updating", async () => {
+    const startDate = new Date("2026-01-02T10:00:00.000Z");
+    const { prisma, calls } = createPrismaMock({
+        projectById: { id: "project-id", startDate, status: "PLANNING" }
+    });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.updateProjectDeadline(
+            "project-id",
+            new Date("2026-01-02T09:59:59.999Z")
+        ),
+        (error) => {
+            assert.ok(error instanceof ProjectServiceError);
+            assert.equal(error.statusCode, 422);
+            assert.equal(error.code, "INVALID_PROJECT_DEADLINE");
+            return true;
+        }
+    );
+    assert.equal(calls.update.length, 0);
+});
+
+test("rejects deadline updates for completed projects", async () => {
+    const { prisma, calls } = createPrismaMock({
+        projectById: {
+            id: "project-id",
+            startDate: new Date("2026-01-01T00:00:00.000Z"),
+            status: "COMPLETED"
+        }
+    });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.updateProjectDeadline("project-id", new Date("2026-02-01T00:00:00.000Z")),
+        (error) => {
+            assert.ok(error instanceof ProjectServiceError);
+            assert.equal(error.statusCode, 409);
+            assert.equal(error.code, "PROJECT_ALREADY_COMPLETED");
+            return true;
+        }
+    );
+    assert.equal(calls.update.length, 0);
+});
+
+test("returns project not found when deadline update lookup finds no project", async () => {
+    const { prisma, calls } = createPrismaMock({ projectById: null });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.updateProjectDeadline("missing-project", new Date("2026-02-01T00:00:00.000Z")),
+        (error) => {
+            assert.ok(error instanceof ProjectServiceError);
+            assert.equal(error.statusCode, 404);
+            assert.equal(error.code, "PROJECT_NOT_FOUND");
+            return true;
+        }
+    );
+    assert.equal(calls.update.length, 0);
+});
+
+test("maps conditional deadline update P2025 to a deadline update conflict", async () => {
+    const { prisma, calls } = createPrismaMock({
+        projectById: {
+            id: "project-id",
+            startDate: new Date("2026-01-01T00:00:00.000Z"),
+            status: "IN_PROGRESS"
+        },
+        updateError: Object.assign(new Error("conditional update matched no row"), {
+            code: "P2025"
+        })
+    });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.updateProjectDeadline("project-id", new Date("2026-02-01T00:00:00.000Z")),
+        (error) => {
+            assert.ok(error instanceof ProjectServiceError);
+            assert.equal(error.statusCode, 409);
+            assert.equal(error.code, "PROJECT_DEADLINE_UPDATE_CONFLICT");
+            return true;
+        }
+    );
+    assert.equal(calls.update.length, 1);
+});
+
+test("propagates unexpected deadline update database errors", async () => {
+    const databaseError = new Error("deadline update failed");
+    const { prisma } = createPrismaMock({
+        projectById: {
+            id: "project-id",
+            startDate: new Date("2026-01-01T00:00:00.000Z"),
+            status: "IN_PROGRESS"
+        },
+        updateError: databaseError
+    });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.updateProjectDeadline("project-id", new Date("2026-02-01T00:00:00.000Z")),
+        (error) => error === databaseError
+    );
+});
+
+test("propagates unexpected errors from deadline project lookup", async () => {
+    const databaseError = new Error("deadline project lookup failed");
+    const { prisma } = createPrismaMock({
+        projectFindUniqueError: databaseError
+    });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.updateProjectDeadline("project-id", new Date("2026-02-01T00:00:00.000Z")),
+        (error) => error === databaseError
+    );
+});
+
+test("retrieves derived deadline information with only required project fields selected", async () => {
+    const projectId = "project-id";
+    const startDate = new Date("2026-01-01T10:00:00.000Z");
+    const deadline = new Date("2026-12-05T10:00:00.000Z");
+    const now = new Date("2026-12-02T10:00:00.000Z");
+    const project = {
+        id: projectId,
+        startDate,
+        deadline,
+        status: "IN_PROGRESS"
+    };
+    const { prisma, calls } = createPrismaMock({ projectById: project });
+    const service = createProjectService(prisma);
+
+    const result = await service.getProjectDeadlineInfo(projectId, now);
+
+    assert.deepEqual(result, {
+        projectId,
+        startDate,
+        projectStatus: "IN_PROGRESS",
+        ...calculateDeadlineInfo(deadline, "IN_PROGRESS", now)
+    });
+    assert.deepEqual(calls.projectFindUnique, [{
+        where: { id: projectId },
+        select: {
+            id: true,
+            startDate: true,
+            deadline: true,
+            status: true
+        }
+    }]);
+});
+
+test("returns project not found when deadline information lookup finds no project", async () => {
+    const { prisma } = createPrismaMock({ projectById: null });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.getProjectDeadlineInfo("missing-project", new Date("2026-12-02T10:00:00.000Z")),
+        (error) => {
+            assert.ok(error instanceof ProjectServiceError);
+            assert.equal(error.statusCode, 404);
+            assert.equal(error.code, "PROJECT_NOT_FOUND");
+            return true;
+        }
+    );
+});
+
+test("propagates unexpected errors from deadline information lookup", async () => {
+    const databaseError = new Error("deadline info lookup failed");
+    const { prisma } = createPrismaMock({
+        projectFindUniqueError: databaseError
+    });
+    const service = createProjectService(prisma);
+
+    await assert.rejects(
+        service.getProjectDeadlineInfo("project-id", new Date("2026-12-02T10:00:00.000Z")),
         (error) => error === databaseError
     );
 });
@@ -1539,6 +1791,35 @@ test("validates dedicated SkillSync project priority updates strictly", () => {
     ]) {
         assert.equal(
             updateProjectPrioritySchema.safeParse(body).success,
+            false,
+            `expected ${JSON.stringify(body)} to be rejected`
+        );
+    }
+});
+
+test("validates offset-qualified deadline updates and transforms them to Date instances", () => {
+    const parsed = updateProjectDeadlineSchema.parse({
+        deadline: "2026-12-03T12:00:00+02:00"
+    });
+
+    assert.deepEqual(parsed, {
+        deadline: new Date("2026-12-03T10:00:00.000Z")
+    });
+});
+
+test("rejects missing, null, timezone-free, invalid, and unknown deadline fields", () => {
+    for (const body of [
+        {},
+        { deadline: null },
+        { deadline: "2026-12-03T12:00:00" },
+        { deadline: "not-a-date" },
+        { deadline: "2026-02-30T12:00:00Z" },
+        { deadline: "2026-12-03T12:00:00Z", startDate: "2026-12-01T12:00:00Z" },
+        { deadline: "2026-12-03T12:00:00Z", status: "COMPLETED" },
+        { deadline: "2026-12-03T12:00:00Z", priority: "HIGH" }
+    ]) {
+        assert.equal(
+            updateProjectDeadlineSchema.safeParse(body).success,
             false,
             `expected ${JSON.stringify(body)} to be rejected`
         );

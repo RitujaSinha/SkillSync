@@ -5,11 +5,13 @@ import {
     createProject,
     addProjectSkill,
     deleteProject,
+    getProjectDeadlineInfo,
     getProjectById,
     listProjectSkills,
     listProjects,
     removeProjectSkill,
     updateProject,
+    updateProjectDeadline,
     updateProjectPriority,
     updateProjectSkill
 } from "./project.controller.js";
@@ -485,6 +487,234 @@ test("returns 503 when the Prisma update method is unavailable", async () => {
 
     assert.equal(res.statusCode, 503);
     assert.equal(res.body.code, "PRISMA_CLIENT_UNAVAILABLE");
+});
+
+test("updates a project deadline and returns the selected project", async () => {
+    const deadline = new Date("2026-12-10T12:00:00.000Z");
+    const updatedProject = {
+        id: validProjectId,
+        startDate: new Date("2026-12-01T10:00:00.000Z"),
+        deadline,
+        status: "IN_PROGRESS"
+    };
+    const calls = { findUnique: [], update: [] };
+    const req = createRequest({
+        params: { id: validProjectId },
+        body: { deadline: "2026-12-10T14:00:00+02:00" },
+        prisma: {
+            project: {
+                async findUnique(args) {
+                    calls.findUnique.push(args);
+                    return {
+                        id: validProjectId,
+                        startDate: updatedProject.startDate,
+                        status: "IN_PROGRESS"
+                    };
+                },
+                async update(args) {
+                    calls.update.push(args);
+                    return updatedProject;
+                }
+            }
+        }
+    });
+    const res = createResponse();
+
+    await updateProjectDeadline(req, res);
+
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.body, {
+        success: true,
+        message: "Project deadline updated successfully.",
+        data: { project: updatedProject }
+    });
+    assert.deepEqual(calls.update[0].data, { deadline });
+});
+
+test("rejects invalid deadline params and bodies before reaching Prisma", async () => {
+    const requests = [
+        { params: { id: "invalid-id" }, body: { deadline: "2026-12-10T12:00:00Z" } },
+        { params: { id: validProjectId }, body: {} },
+        { params: { id: validProjectId }, body: { deadline: null } },
+        { params: { id: validProjectId }, body: { deadline: "2026-12-10T12:00:00" } },
+        { params: { id: validProjectId }, body: { deadline: "invalid" } },
+        {
+            params: { id: validProjectId },
+            body: { deadline: "2026-12-10T12:00:00Z", startDate: "2026-12-01T12:00:00Z" }
+        },
+        { params: { id: validProjectId }, body: { deadline: "2026-12-10T12:00:00Z", status: "DONE" } }
+    ];
+
+    for (const { params, body } of requests) {
+        let databaseCalls = 0;
+        const req = createRequest({
+            params,
+            body,
+            prisma: {
+                project: {
+                    async findUnique() {
+                        databaseCalls += 1;
+                        return null;
+                    },
+                    async update() {
+                        databaseCalls += 1;
+                        return null;
+                    }
+                }
+            }
+        });
+        const res = createResponse();
+
+        await updateProjectDeadline(req, res);
+
+        assert.equal(res.statusCode, 400);
+        assert.equal(res.body.code, "VALIDATION_ERROR");
+        assert.equal(databaseCalls, 0);
+    }
+});
+
+test("requires both project lookup and update methods for deadline changes", async () => {
+    for (const prisma of [
+        undefined,
+        { project: {} },
+        { project: { findUnique: async () => null } },
+        { project: { update: async () => null } }
+    ]) {
+        const req = createRequest({
+            params: { id: validProjectId },
+            body: { deadline: "2026-12-10T12:00:00Z" },
+            prisma
+        });
+        const res = createResponse();
+
+        await updateProjectDeadline(req, res);
+
+        assert.equal(res.statusCode, 503);
+        assert.equal(res.body.code, "PRISMA_CLIENT_UNAVAILABLE");
+    }
+});
+
+test("returns service validation conflicts for completed projects and invalid date order", async () => {
+    const startDate = new Date("2026-12-01T10:00:00.000Z");
+    const cases = [
+        {
+            status: "COMPLETED",
+            deadline: "2026-12-10T10:00:00Z",
+            expectedStatus: 409,
+            expectedCode: "PROJECT_ALREADY_COMPLETED"
+        },
+        {
+            status: "PLANNING",
+            deadline: "2026-11-30T10:00:00Z",
+            expectedStatus: 422,
+            expectedCode: "INVALID_PROJECT_DEADLINE"
+        }
+    ];
+
+    for (const item of cases) {
+        const req = createRequest({
+            params: { id: validProjectId },
+            body: { deadline: item.deadline },
+            prisma: {
+                project: {
+                    async findUnique() {
+                        return {
+                            id: validProjectId,
+                            startDate,
+                            status: item.status
+                        };
+                    },
+                    async update() {
+                        assert.fail("invalid deadline requests must not update");
+                    }
+                }
+            }
+        });
+        const res = createResponse();
+
+        await updateProjectDeadline(req, res);
+
+        assert.equal(res.statusCode, item.expectedStatus);
+        assert.equal(res.body.code, item.expectedCode);
+    }
+});
+
+test("returns current derived deadline information for a project", async () => {
+    const deadline = new Date("2026-12-10T12:00:00.000Z");
+    const startDate = new Date("2026-12-01T12:00:00.000Z");
+    const req = createRequest({
+        params: { id: validProjectId },
+        prisma: {
+            project: {
+                async findUnique() {
+                    return {
+                        id: validProjectId,
+                        startDate,
+                        deadline,
+                        status: "COMPLETED"
+                    };
+                }
+            }
+        }
+    });
+    const res = createResponse();
+
+    await getProjectDeadlineInfo(req, res);
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.success, true);
+    assert.equal(res.body.data.deadlineInfo.projectId, validProjectId);
+    assert.equal(res.body.data.deadlineInfo.startDate, startDate);
+    assert.equal(res.body.data.deadlineInfo.projectStatus, "COMPLETED");
+    assert.equal(res.body.data.deadlineInfo.deadline, deadline);
+    assert.ok(res.body.data.deadlineInfo.evaluatedAt instanceof Date);
+    assert.equal(res.body.data.deadlineInfo.isOverdue, false);
+    assert.equal(res.body.data.deadlineInfo.deadlineStatus, "COMPLETED");
+});
+
+test("validates deadline retrieval UUIDs and reports missing Prisma dependencies", async () => {
+    const invalidRequest = createRequest({
+        params: { id: "invalid-id" },
+        prisma: { project: { findUnique: async () => null } }
+    });
+    const invalidResponse = createResponse();
+
+    await getProjectDeadlineInfo(invalidRequest, invalidResponse);
+
+    assert.equal(invalidResponse.statusCode, 400);
+    assert.equal(invalidResponse.body.code, "VALIDATION_ERROR");
+
+    for (const prisma of [undefined, { project: {} }]) {
+        const req = createRequest({
+            params: { id: validProjectId },
+            prisma
+        });
+        const res = createResponse();
+
+        await getProjectDeadlineInfo(req, res);
+
+        assert.equal(res.statusCode, 503);
+        assert.equal(res.body.code, "PRISMA_CLIENT_UNAVAILABLE");
+    }
+});
+
+test("returns 404 when deadline information project is missing", async () => {
+    const req = createRequest({
+        params: { id: validProjectId },
+        prisma: {
+            project: {
+                async findUnique() {
+                    return null;
+                }
+            }
+        }
+    });
+    const res = createResponse();
+
+    await getProjectDeadlineInfo(req, res);
+
+    assert.equal(res.statusCode, 404);
+    assert.equal(res.body.code, "PROJECT_NOT_FOUND");
 });
 
 test("returns 404 for Prisma P2025 during project update", async () => {
@@ -1241,6 +1471,11 @@ test("retrieval and update authorization remain fail-closed with creation bypass
         const baseUrl = `http://127.0.0.1:${address.port}/api/projects`;
         const listResponse = await fetch(baseUrl);
         const detailResponse = await fetch(`${baseUrl}/${validProjectId}`);
+        const deadlineUrl = `${baseUrl}/${validProjectId}/deadline`;
+        const unauthenticatedDeadlineReadResponse = await fetch(deadlineUrl);
+        const authenticatedDeadlineReadResponse = await fetch(deadlineUrl, {
+            headers: { "x-test-authenticated": "true" }
+        });
         const authenticatedListResponse = await fetch(baseUrl, {
             headers: { "x-test-authenticated": "true" }
         });
@@ -1268,6 +1503,13 @@ test("retrieval and update authorization remain fail-closed with creation bypass
             method: "PATCH"
         });
         const authenticatedPriorityResponse = await fetch(priorityUrl, {
+            method: "PATCH",
+            headers: { "x-test-authenticated": "true" }
+        });
+        const unauthenticatedDeadlineUpdateResponse = await fetch(deadlineUrl, {
+            method: "PATCH"
+        });
+        const authenticatedDeadlineUpdateResponse = await fetch(deadlineUrl, {
             method: "PATCH",
             headers: { "x-test-authenticated": "true" }
         });
@@ -1323,12 +1565,17 @@ test("retrieval and update authorization remain fail-closed with creation bypass
 
         assert.equal(listResponse.status, 401);
         assert.equal(detailResponse.status, 401);
+        assert.equal(unauthenticatedDeadlineReadResponse.status, 401);
         assert.equal((await listResponse.json()).code, "UNAUTHENTICATED");
         assert.equal((await detailResponse.json()).code, "UNAUTHENTICATED");
+        assert.equal((await unauthenticatedDeadlineReadResponse.json()).code, "UNAUTHENTICATED");
         assert.equal(authenticatedListResponse.status, 503);
         assert.equal(authenticatedDetailResponse.status, 503);
+        assert.equal(authenticatedDeadlineReadResponse.status, 503);
         assert.equal(unauthenticatedPatchResponse.status, 401);
         assert.equal(authenticatedPatchResponse.status, 503);
+        assert.equal(unauthenticatedDeadlineUpdateResponse.status, 401);
+        assert.equal(authenticatedDeadlineUpdateResponse.status, 503);
         assert.equal(unauthenticatedPriorityResponse.status, 401);
         assert.equal(authenticatedPriorityResponse.status, 503);
         assert.equal(unauthenticatedDeleteResponse.status, 401);
@@ -1350,6 +1597,10 @@ test("retrieval and update authorization remain fail-closed with creation bypass
             "PROJECT_VISIBILITY_NOT_CONFIGURED"
         );
         assert.equal(
+            (await authenticatedDeadlineReadResponse.json()).code,
+            "PROJECT_VISIBILITY_NOT_CONFIGURED"
+        );
+        assert.equal(
             (await unauthenticatedPatchResponse.json()).code,
             "UNAUTHENTICATED"
         );
@@ -1363,6 +1614,14 @@ test("retrieval and update authorization remain fail-closed with creation bypass
         );
         assert.equal(
             (await authenticatedPriorityResponse.json()).code,
+            "PROJECT_UPDATE_AUTHORIZATION_NOT_CONFIGURED"
+        );
+        assert.equal(
+            (await unauthenticatedDeadlineUpdateResponse.json()).code,
+            "UNAUTHENTICATED"
+        );
+        assert.equal(
+            (await authenticatedDeadlineUpdateResponse.json()).code,
             "PROJECT_UPDATE_AUTHORIZATION_NOT_CONFIGURED"
         );
         assert.equal(
@@ -1474,6 +1733,17 @@ test("rejects legacy and malformed project identities, including during developm
                     headers: { "x-test-identity": identityName }
                 }
             );
+            const deadlineReadResponse = await fetch(
+                `${baseUrl}/${validProjectId}/deadline`,
+                { headers: { "x-test-identity": identityName } }
+            );
+            const deadlineUpdateResponse = await fetch(
+                `${baseUrl}/${validProjectId}/deadline`,
+                {
+                    method: "PATCH",
+                    headers: { "x-test-identity": identityName }
+                }
+            );
 
             assert.equal(response.status, 401, `${identityName} must not authenticate`);
             assert.equal((await response.json()).code, "UNAUTHENTICATED");
@@ -1489,6 +1759,10 @@ test("rejects legacy and malformed project identities, including during developm
                 `${identityName} must not authorize priority updates`
             );
             assert.equal((await priorityUpdateResponse.json()).code, "UNAUTHENTICATED");
+            assert.equal(deadlineReadResponse.status, 401);
+            assert.equal((await deadlineReadResponse.json()).code, "UNAUTHENTICATED");
+            assert.equal(deadlineUpdateResponse.status, 401);
+            assert.equal((await deadlineUpdateResponse.json()).code, "UNAUTHENTICATED");
         }
 
         const legacyCreateResponse = await fetch(baseUrl, {
@@ -1665,6 +1939,13 @@ test("keeps the explicit development bypass limited to unauthenticated project c
             `${baseUrl}/${validProjectId}/priority`,
             { method: "PATCH" }
         );
+        const bypassDeadlineReadResponse = await fetch(
+            `${baseUrl}/${validProjectId}/deadline`
+        );
+        const bypassDeadlineUpdateResponse = await fetch(
+            `${baseUrl}/${validProjectId}/deadline`,
+            { method: "PATCH" }
+        );
 
         assert.equal(listResponse.status, 401);
         assert.equal(authenticatedCreateResponse.status, 503);
@@ -1675,6 +1956,8 @@ test("keeps the explicit development bypass limited to unauthenticated project c
         assert.equal(bypassCreateResponse.status, 201);
         assert.equal(bypassSkillRemovalResponse.status, 401);
         assert.equal(bypassPriorityUpdateResponse.status, 401);
+        assert.equal(bypassDeadlineReadResponse.status, 401);
+        assert.equal(bypassDeadlineUpdateResponse.status, 401);
         assert.equal(calls.length, 2);
         assert.deepEqual(calls, [
             ["employee.findUnique", validProjectId],
