@@ -25,10 +25,10 @@ enum AvailabilityStatus {
 }
 
 enum ProficiencyLevel {
-  BEGINNER // Weight: 1
+  BEGINNER     // Weight: 1
   INTERMEDIATE // Weight: 2
-  ADVANCED // Weight: 3
-  EXPERT // Weight: 4
+  ADVANCED     // Weight: 3
+  EXPERT       // Weight: 4
 }
 
 enum ProjectStatus {
@@ -84,12 +84,11 @@ model User {
   role         Role     @default(EMPLOYEE)
   refreshToken String?
   isActive     Boolean  @default(true)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
 
-  employee      Employee?
-  notifications Notification[]
-  auditLogs     AuditLog[]
+  employee          Employee?
+  notifications     Notification[]
+  auditLogs         AuditLog[]
+  allocationHistory AllocationHistory[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -148,12 +147,11 @@ model Leave {
   id         String @id @default(uuid())
   employeeId String
 
-  employee Employee @relation( fields: [employeeId],  references: [id], onDelete: Cascade )
-  startDate  DateTime
-  endDate    DateTime
-  reason     String?
-
-  status LeaveStatus @default(PENDING)
+  employee  Employee    @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  startDate DateTime
+  endDate   DateTime
+  reason    String?
+  status    LeaveStatus @default(PENDING)
 
   approvedBy String?
   approvedAt DateTime?
@@ -239,28 +237,39 @@ model TaskDependency {
 // 4. RESOURCE ALLOCATION
 // ==========================================
 
+model Allocation {
+  id                String           @id @default(uuid())
+  employeeId        String
+  projectId         String
+  allocationPercent Int
+  startDate         DateTime
+  endDate           DateTime
+  status            AllocationStatus @default(ACTIVE)
+  isActive          Boolean          @default(true)
+
+  employee Employee            @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  project  Project             @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  history  AllocationHistory[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([employeeId, startDate, endDate])
+  @@index([status])
+}
+
 model AllocationHistory {
   id           String @id @default(uuid())
   allocationId String
 
-  allocation Allocation @relation(
-    fields: [allocationId],
-    references: [id],
-    onDelete: Restrict
-  )
+  allocation Allocation @relation(fields: [allocationId], references: [id], onDelete: Restrict)
 
-  action AllocationHistoryAction
-
+  action    AllocationHistoryAction
   oldValues Json?
   newValues Json?
 
   changedBy String
-
-  user User @relation(
-    fields: [changedBy],
-    references: [id],
-    onDelete: Restrict
-  )
+  user      User   @relation(fields: [changedBy], references: [id], onDelete: Restrict)
 
   createdAt DateTime @default(now())
 
@@ -269,24 +278,19 @@ model AllocationHistory {
 }
 
 // ==========================================
-// 11. NOTIFICATIONS
+// 5. NOTIFICATIONS
 // ==========================================
 
 model Notification {
   id     String @id @default(uuid())
   userId String
 
-  user User @relation(
-    fields: [userId],
-    references: [id],
-    onDelete: Cascade
-  )
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   title   String
   message String
   type    String
-
-  isRead Boolean @default(false)
+  isRead  Boolean @default(false)
 
   createdAt DateTime @default(now())
 
@@ -294,23 +298,18 @@ model Notification {
 }
 
 // ==========================================
-// 12. AUDIT LOGS
+// 6. AUDIT LOGS
 // ==========================================
 
 model AuditLog {
   id     String @id @default(uuid())
   userId String
 
-  user User @relation(
-    fields: [userId],
-    references: [id],
-    onDelete: Restrict
-  )
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
 
   action   String
   entity   String
   entityId String
-
   metadata Json?
 
   createdAt DateTime @default(now())
