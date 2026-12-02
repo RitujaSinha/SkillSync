@@ -5,6 +5,7 @@ import Header from "./Header.jsx";
 
 const pageTitles = {
     analytics: "Project Command Center",
+    projects: "Project Management",
     history: "Project History",
     admin: "Administration",
     manager: "Manager Hub",
@@ -20,7 +21,6 @@ function DashboardLayout({
 
     return (
         <div className="app-layout">
-
             <Sidebar
                 activePage={activePage}
                 onNavigate={onNavigate}
@@ -29,7 +29,6 @@ function DashboardLayout({
             />
 
             <div className="main-layout">
-
                 <Header
                     title={pageTitles[activePage]}
                     onMenuClick={() => setSidebarOpen(true)}
@@ -41,7 +40,6 @@ function DashboardLayout({
                 <main className="page-content">
                     {children}
                 </main>
-
             </div>
         </div>
     );

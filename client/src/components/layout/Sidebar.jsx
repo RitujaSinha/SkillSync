@@ -2,27 +2,32 @@ const navigation = [
     {
         id: "analytics",
         label: "Command Center",
-        icon: "◈"
+        icon: "\u25C8"
+    },
+    {
+        id: "projects",
+        label: "Project Management",
+        icon: "\u25A6"
     },
     {
         id: "history",
         label: "Project History",
-        icon: "◷"
+        icon: "\u25F7"
     },
     {
         id: "admin",
         label: "Administration",
-        icon: "⚙"
+        icon: "\u2699"
     },
     {
         id: "manager",
         label: "Manager Hub",
-        icon: "▦"
+        icon: "\u25A3"
     },
     {
         id: "notifications",
         label: "Alert Center",
-        icon: "♢"
+        icon: "\u2662"
     }
 ];
 

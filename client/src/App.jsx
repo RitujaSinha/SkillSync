@@ -7,9 +7,11 @@ import ProjectHistory from "./pages/ProjectHistory.jsx";
 import AdminPanel from "./pages/AdminPanel.jsx";
 import ManagerDashboard from "./pages/ManagerDashboard.jsx";
 import NotificationPanel from "./pages/NotificationPanel.jsx";
+import ProjectManagement from "./pages/ProjectManagement.jsx";
 
 const pages = {
     analytics: AnalyticsDashboard,
+    projects: ProjectManagement,
     history: ProjectHistory,
     admin: AdminPanel,
     manager: ManagerDashboard,
@@ -17,7 +19,7 @@ const pages = {
 };
 
 function App() {
-    const [activePage, setActivePage] = useState("analytics");
+    const [activePage, setActivePage] = useState("projects");
 
     const ActivePage = pages[activePage];
 
