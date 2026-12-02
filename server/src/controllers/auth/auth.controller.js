@@ -1,6 +1,6 @@
 import argon2 from "argon2";
 import jwt from "jsonwebtoken";
-import prisma from "../config/prisma.js";
+import prisma from "../../config/prisma.js";
 
 const generateTokens = (user, employeeId) => {
   const payload = {
@@ -29,11 +29,23 @@ const cookieOptions = {
   maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
 };
 
-// 1. REGISTER
+// 1. REGISTER (Creates User + Employee for ALL roles including ADMIN)
 export const register = async (req, res) => {
   try {
     const { email, password, fullName, designation, department, role } =
       req.body;
+
+    if (!email || !password || !fullName || !designation || !department) {
+      return res.status(400).json({
+        message:
+          "email, password, fullName, designation, and department are required",
+      });
+    }
+
+    const userRole = role ? role.toUpperCase() : "EMPLOYEE";
+    if (!ALLOWED_ROLES.includes(userRole)) {
+      return res.status(400).json({ message: "Invalid role specified" });
+    }
 
     const existingUser = await prisma.user.findUnique({ where: { email } });
     if (existingUser) {
@@ -43,8 +55,6 @@ export const register = async (req, res) => {
     const passwordHash = await argon2.hash(password);
 
     const result = await prisma.$transaction(async (tx) => {
-      const userRole = role || "EMPLOYEE";
-
       const user = await tx.user.create({
         data: {
           email,
@@ -53,25 +63,22 @@ export const register = async (req, res) => {
         },
       });
 
-      // Only create an Employee profile if the user is NOT a pure ADMIN
-      let employee = null;
-      if (userRole !== "ADMIN") {
-        employee = await tx.employee.create({
-          data: {
-            userId: user.id,
-            fullName,
-            designation,
-            department,
-          },
-        });
-      }
+      // Create Employee profile for EVERY role (ADMIN, MANAGER, EMPLOYEE)
+      const employee = await tx.employee.create({
+        data: {
+          userId: user.id,
+          fullName,
+          designation,
+          department,
+        },
+      });
 
       return { user, employee };
     });
 
     const { accessToken, refreshToken } = generateTokens(
       result.user,
-      result.employee?.id,
+      result.employee.id,
     );
 
     await prisma.user.update({
