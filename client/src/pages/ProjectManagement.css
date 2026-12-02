@@ -144,6 +144,12 @@
     line-height: 1.55;
 }
 
+.pm-alert-success {
+    border-color: rgba(99, 145, 83, 0.52);
+    background: rgba(42, 75, 35, 0.24);
+    color: #b6d59f;
+}
+
 .pm-alert-dismiss,
 .pm-icon-button {
     display: inline-grid;

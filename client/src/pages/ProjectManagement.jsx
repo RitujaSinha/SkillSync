@@ -1,50 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import "./ProjectManagement.css";
+import {
+    formatProjectApiError,
+    projectApi
+} from "../services/project/project.api.js";
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:5000";
-const PAGE_SIZE = 10;
+const DEFAULT_PAGE_SIZE = 10;
+const PAGE_SIZES = [10, 25, 50, 100];
 
 const PRIORITIES = ["LOW", "MEDIUM", "HIGH", "CRITICAL"];
 const PROFICIENCIES = ["BEGINNER", "INTERMEDIATE", "ADVANCED", "EXPERT"];
-
-async function request(path, options = {}) {
-    let response;
-
-    try {
-        response = await fetch(`${API_BASE}${path}`, {
-            ...options,
-            headers: {
-                ...(options.body ? { "Content-Type": "application/json" } : {}),
-                ...options.headers
-            }
-        });
-    } catch (error) {
-        if (error?.name === "AbortError") {
-            throw error;
-        }
-        throw new Error(
-            "Could not reach the SkillSync API. Check the server connection and try again.",
-            { cause: error }
-        );
-    }
-
-    if (response.status === 204) {
-        return null;
-    }
-
-    let result;
-    try {
-        result = await response.json();
-    } catch {
-        throw new Error(`The SkillSync API returned an unreadable response (${response.status}).`);
-    }
-
-    if (!response.ok) {
-        throw new Error(result.message || `The request failed (${response.status}).`);
-    }
-
-    return result;
-}
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function formatDate(value, options = {}) {
     if (!value) {
@@ -72,11 +38,13 @@ function toLocalInput(value) {
         return "";
     }
 
+    // datetime-local is timezone-free; shift the instant into local wall time before formatting.
     const localDate = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
     return localDate.toISOString().slice(0, 16);
 }
 
 function toIsoTimestamp(value) {
+    // Browser-local date/time input is converted to an explicit UTC instant for the backend ISO schema.
     const date = new Date(value);
     if (!value || !Number.isFinite(date.getTime())) {
         throw new Error("Choose a valid date and time.");
@@ -85,27 +53,17 @@ function toIsoTimestamp(value) {
     return date.toISOString();
 }
 
-async function fetchProjectDetail(projectId) {
-    const [projectResult, skillsResult, deadlineResult] = await Promise.all([
-        request(`/api/projects/${encodeURIComponent(projectId)}`),
-        request(`/api/projects/${encodeURIComponent(projectId)}/skills`),
-        request(`/api/projects/${encodeURIComponent(projectId)}/deadline`)
-    ]);
-
-    return {
-        project: projectResult.data.project,
-        requirements: skillsResult.data.requirements || [],
-        deadlineInfo: deadlineResult.data.deadlineInfo
-    };
+function getErrorMessage(error) {
+    return formatProjectApiError(error);
 }
 
-function Alert({ children, onDismiss }) {
+function Alert({ children, onDismiss, tone = "error" }) {
     if (!children) {
         return null;
     }
 
     return (
-        <div className="pm-alert" role="alert">
+        <div className={`pm-alert ${tone === "success" ? "pm-alert-success" : ""}`} role={tone === "success" ? "status" : "alert"}>
             <span>{children}</span>
             {onDismiss && (
                 <button className="pm-alert-dismiss" type="button" onClick={onDismiss} aria-label="Dismiss message">
@@ -141,19 +99,32 @@ function ProjectForm({ onClose, onSubmit, saving }) {
 
     async function submit(event) {
         event.preventDefault();
+        if (saving) {
+            return;
+        }
         setFormError("");
 
         try {
+            if (!UUID_PATTERN.test(form.managerId.trim())) {
+                throw new Error("Manager employee ID must be a valid UUID.");
+            }
+
+            const startDate = toIsoTimestamp(form.startDate);
+            const deadline = toIsoTimestamp(form.deadline);
+            if (new Date(deadline) < new Date(startDate)) {
+                throw new Error("Deadline must not precede the project start date.");
+            }
+
             await onSubmit({
                 title: form.title,
                 description: form.description,
                 managerId: form.managerId.trim(),
                 priority: form.priority,
-                startDate: toIsoTimestamp(form.startDate),
-                deadline: toIsoTimestamp(form.deadline)
+                startDate,
+                deadline
             });
         } catch (error) {
-            setFormError(error.message);
+            setFormError(getErrorMessage(error));
         }
     }
 
@@ -182,7 +153,7 @@ function ProjectForm({ onClose, onSubmit, saving }) {
                     <label>
                         Manager employee ID
                         <input required value={form.managerId} onChange={(event) => update("managerId", event.target.value)} placeholder="Manager UUID" />
-                        <small>No manager directory is available from the current API; enter an existing manager employee UUID.</small>
+                        <small>No manager-specific catalog endpoint is available; enter an existing manager employee UUID.</small>
                     </label>
                     <div className="pm-form-grid">
                         <label>
@@ -214,80 +185,149 @@ function ProjectDetail({ projectId, onClose, onProjectChanged, onDeleted }) {
     const [project, setProject] = useState(null);
     const [requirements, setRequirements] = useState([]);
     const [deadlineInfo, setDeadlineInfo] = useState(null);
-    const [loading, setLoading] = useState(true);
-    const [error, setError] = useState("");
+    const [projectLoading, setProjectLoading] = useState(true);
+    const [requirementsLoading, setRequirementsLoading] = useState(true);
+    const [deadlineLoading, setDeadlineLoading] = useState(true);
+    const [projectError, setProjectError] = useState("");
+    const [requirementsError, setRequirementsError] = useState("");
+    const [deadlineError, setDeadlineError] = useState("");
     const [actionError, setActionError] = useState("");
-    const [saving, setSaving] = useState(false);
+    const [actionNotice, setActionNotice] = useState("");
+    const [busyAction, setBusyAction] = useState("");
     const [editForm, setEditForm] = useState({ title: "", description: "" });
+    const [priorityInput, setPriorityInput] = useState("MEDIUM");
     const [deadlineInput, setDeadlineInput] = useState("");
+    const [skillCountDrafts, setSkillCountDrafts] = useState({});
     const [skillForm, setSkillForm] = useState({ skillId: "", minProficiency: "INTERMEDIATE", requiredCount: "1" });
+    const saving = Boolean(busyAction);
 
-    const applyDetail = useCallback((detail) => {
-        setProject(detail.project);
+    const applyProject = useCallback((nextProject) => {
+        setProject(nextProject);
         setEditForm({
-            title: detail.project.title || "",
-            description: detail.project.description || ""
+            title: nextProject.title || "",
+            description: nextProject.description || ""
         });
-        setRequirements(detail.requirements);
-        setDeadlineInfo(detail.deadlineInfo);
-        setDeadlineInput(toLocalInput(detail.project.deadline));
+        setPriorityInput(nextProject.priority || "MEDIUM");
+        setDeadlineInput(toLocalInput(nextProject.deadline));
     }, []);
 
-    const loadDetail = useCallback(async () => {
-        setLoading(true);
-        setError("");
-        try {
-            applyDetail(await fetchProjectDetail(projectId));
-        } catch (loadError) {
-            setError(loadError.message);
-        } finally {
-            setLoading(false);
+    const reloadProject = useCallback(async (options = {}) => {
+        if (!options.initialLoad) {
+            setProjectLoading(true);
+            setProjectError("");
         }
-    }, [applyDetail, projectId]);
+        try {
+            const result = await projectApi.getProjectById(projectId, options);
+            if (options.signal?.aborted) return;
+            applyProject(result.project);
+        } catch (loadError) {
+            if (loadError?.name !== "AbortError" && !options.signal?.aborted) {
+                setProjectError(getErrorMessage(loadError));
+            }
+        } finally {
+            if (!options.signal?.aborted) {
+                setProjectLoading(false);
+            }
+        }
+    }, [applyProject, projectId]);
+
+    const reloadRequirements = useCallback(async (options = {}) => {
+        if (!options.initialLoad) {
+            setRequirementsLoading(true);
+            setRequirementsError("");
+        }
+        try {
+            const result = await projectApi.listProjectSkills(projectId, options);
+            if (options.signal?.aborted) return;
+            setRequirements(result.requirements || []);
+            setSkillCountDrafts({});
+        } catch (loadError) {
+            if (loadError?.name !== "AbortError" && !options.signal?.aborted) {
+                setRequirementsError(getErrorMessage(loadError));
+                setRequirements([]);
+            }
+        } finally {
+            if (!options.signal?.aborted) {
+                setRequirementsLoading(false);
+            }
+        }
+    }, [projectId]);
+
+    const reloadDeadline = useCallback(async (options = {}) => {
+        if (!options.initialLoad) {
+            setDeadlineLoading(true);
+            setDeadlineError("");
+        }
+        try {
+            const result = await projectApi.getProjectDeadlineInfo(projectId, options);
+            if (options.signal?.aborted) return;
+            setDeadlineInfo(result.deadlineInfo);
+        } catch (loadError) {
+            if (loadError?.name !== "AbortError" && !options.signal?.aborted) {
+                setDeadlineError(getErrorMessage(loadError));
+                setDeadlineInfo(null);
+            }
+        } finally {
+            if (!options.signal?.aborted) {
+                setDeadlineLoading(false);
+            }
+        }
+    }, [projectId]);
 
     useEffect(() => {
-        let isCurrent = true;
-        fetchProjectDetail(projectId)
-            .then((detail) => {
-                if (isCurrent) applyDetail(detail);
-            })
-            .catch((loadError) => {
-                if (isCurrent) setError(loadError.message);
-            })
-            .finally(() => {
-                if (isCurrent) setLoading(false);
-            });
+        const controller = new AbortController();
+        const options = { signal: controller.signal, initialLoad: true };
+        Promise.resolve().then(() => {
+            if (!controller.signal.aborted) {
+                reloadProject(options);
+                reloadRequirements(options);
+                reloadDeadline(options);
+            }
+        });
 
         return () => {
-            isCurrent = false;
+            controller.abort();
         };
-    }, [applyDetail, projectId]);
+    }, [projectId, reloadDeadline, reloadProject, reloadRequirements]);
 
-    async function runAction(action) {
-        setSaving(true);
+    /**
+     * Wait for the backend mutation before refreshing only affected detail data and the server-side list.
+     * This keeps edits from appearing successful before the API confirms them.
+     */
+    async function runAction(action, {
+        refreshTargets = [],
+        successMessage = "Project changes saved."
+    } = {}) {
+        if (busyAction) {
+            return;
+        }
+
+        setBusyAction("saving");
         setActionError("");
+        setActionNotice("");
         try {
             const result = await action();
             if (result === "deleted") {
                 onDeleted();
             } else {
-                await loadDetail();
+                await Promise.all(refreshTargets.map((refreshTarget) => refreshTarget()));
                 onProjectChanged();
+                setActionNotice(successMessage);
             }
         } catch (actionFailure) {
-            setActionError(actionFailure.message);
+            setActionError(getErrorMessage(actionFailure));
         } finally {
-            setSaving(false);
+            setBusyAction("");
         }
     }
 
     async function saveProject(event) {
         event.preventDefault();
         await runAction(async () => {
-            await request(`/api/projects/${encodeURIComponent(projectId)}`, {
-                method: "PATCH",
-                body: JSON.stringify(editForm)
-            });
+            await projectApi.updateProject(projectId, editForm);
+        }, {
+            refreshTargets: [reloadProject],
+            successMessage: "Project details updated."
         });
     }
 
@@ -295,10 +335,10 @@ function ProjectDetail({ projectId, onClose, onProjectChanged, onDeleted }) {
         event.preventDefault();
         const formData = new FormData(event.currentTarget);
         await runAction(async () => {
-            await request(`/api/projects/${encodeURIComponent(projectId)}/priority`, {
-                method: "PATCH",
-                body: JSON.stringify({ priority: formData.get("priority") })
-            });
+            await projectApi.updateProjectPriority(projectId, formData.get("priority"));
+        }, {
+            refreshTargets: [reloadProject],
+            successMessage: "Project priority updated."
         });
     }
 
@@ -308,39 +348,60 @@ function ProjectDetail({ projectId, onClose, onProjectChanged, onDeleted }) {
         try {
             deadline = toIsoTimestamp(deadlineInput);
         } catch (invalidDate) {
-            setActionError(invalidDate.message);
+            setActionError(getErrorMessage(invalidDate));
             return;
         }
 
         await runAction(async () => {
-            await request(`/api/projects/${encodeURIComponent(projectId)}/deadline`, {
-                method: "PATCH",
-                body: JSON.stringify({ deadline })
-            });
+            await projectApi.updateProjectDeadline(projectId, deadline);
+        }, {
+            refreshTargets: [reloadProject, reloadDeadline],
+            successMessage: "Project deadline updated."
         });
     }
 
     async function addRequirement(event) {
         event.preventDefault();
+        const requiredCount = Number(skillForm.requiredCount);
+        if (!UUID_PATTERN.test(skillForm.skillId.trim())) {
+            setActionError("Skill ID must be a valid UUID.");
+            return;
+        }
+        if (!Number.isSafeInteger(requiredCount) || requiredCount < 1 || requiredCount > 2_147_483_647) {
+            setActionError("Required employee count must be a positive whole number.");
+            return;
+        }
+
         await runAction(async () => {
-            await request(`/api/projects/${encodeURIComponent(projectId)}/skills`, {
-                method: "POST",
-                body: JSON.stringify({
-                    skillId: skillForm.skillId.trim(),
-                    minProficiency: skillForm.minProficiency,
-                    requiredCount: Number(skillForm.requiredCount)
-                })
+            await projectApi.addProjectSkill(projectId, {
+                skillId: skillForm.skillId.trim(),
+                minProficiency: skillForm.minProficiency,
+                requiredCount
             });
             setSkillForm({ skillId: "", minProficiency: "INTERMEDIATE", requiredCount: "1" });
+        }, {
+            refreshTargets: [reloadRequirements],
+            successMessage: "Skill requirement added."
         });
     }
 
     async function updateRequirement(requirement, field, value) {
+        const updateData = field === "requiredCount" ? { requiredCount: Number(value) } : { minProficiency: value };
+        if (
+            field === "requiredCount"
+            && (!Number.isSafeInteger(updateData.requiredCount)
+                || updateData.requiredCount < 1
+                || updateData.requiredCount > 2_147_483_647)
+        ) {
+            setActionError("Required employee count must be a positive whole number.");
+            return;
+        }
+
         await runAction(async () => {
-            await request(`/api/projects/${encodeURIComponent(projectId)}/skills/${encodeURIComponent(requirement.skillId)}`, {
-                method: "PATCH",
-                body: JSON.stringify({ [field]: field === "requiredCount" ? Number(value) : value })
-            });
+            await projectApi.updateProjectSkill(projectId, requirement.skillId, updateData);
+        }, {
+            refreshTargets: [reloadRequirements],
+            successMessage: "Skill requirement updated."
         });
     }
 
@@ -350,9 +411,10 @@ function ProjectDetail({ projectId, onClose, onProjectChanged, onDeleted }) {
         }
 
         await runAction(async () => {
-            await request(`/api/projects/${encodeURIComponent(projectId)}/skills/${encodeURIComponent(requirement.skillId)}`, {
-                method: "DELETE"
-            });
+            await projectApi.removeProjectSkill(projectId, requirement.skillId);
+        }, {
+            refreshTargets: [reloadRequirements],
+            successMessage: "Skill requirement removed."
         });
     }
 
@@ -362,7 +424,7 @@ function ProjectDetail({ projectId, onClose, onProjectChanged, onDeleted }) {
         }
 
         await runAction(async () => {
-            await request(`/api/projects/${encodeURIComponent(projectId)}`, { method: "DELETE" });
+            await projectApi.deleteProject(projectId);
             return "deleted";
         });
     }
@@ -379,11 +441,12 @@ function ProjectDetail({ projectId, onClose, onProjectChanged, onDeleted }) {
                     </div>
                     <button className="pm-icon-button" type="button" onClick={onClose} aria-label="Close dialog">×</button>
                 </div>
-                {loading && <div className="pm-loading"><span className="pm-spinner" /> Loading project details…</div>}
-                <Alert>{error}</Alert>
-                {!loading && !error && project && (
+                {projectLoading && <div className="pm-loading"><span className="pm-spinner" /> Loading project details…</div>}
+                <Alert>{projectError}</Alert>
+                {!projectLoading && !projectError && project && (
                     <>
                         <Alert onDismiss={() => setActionError("")}>{actionError}</Alert>
+                        <Alert tone="success" onDismiss={() => setActionNotice("")}>{actionNotice}</Alert>
                         <div className="pm-detail-summary">
                             <PriorityBadge priority={project.priority} />
                             <span className="pm-status">{project.status}</span>
@@ -392,13 +455,20 @@ function ProjectDetail({ projectId, onClose, onProjectChanged, onDeleted }) {
                         <div className="pm-detail-grid">
                             <article className="pm-detail-card">
                                 <span className="pm-eyebrow">DEADLINE OVERVIEW</span>
-                                {deadlineInfo ? (
+                                {deadlineLoading ? (
+                                    <span className="pm-loading"><span className="pm-spinner" /> Loading deadline…</span>
+                                ) : deadlineError ? (
+                                    <span className="pm-muted">{deadlineError}</span>
+                                ) : deadlineInfo ? (
                                     <>
                                         <DeadlineBadge status={deadlineInfo.deadlineStatus} />
-                                        <strong>{deadlineInfo.remainingDays < 0
-                                            ? `${Math.abs(deadlineInfo.remainingDays)} days overdue`
-                                            : `${deadlineInfo.remainingDays} days remaining`}</strong>
+                                        <strong>{deadlineInfo.deadlineStatus === "COMPLETED"
+                                            ? "Project completed"
+                                            : deadlineInfo.isOverdue
+                                                ? `${Math.abs(deadlineInfo.remainingDays)} days overdue`
+                                                : `${deadlineInfo.remainingDays} days remaining`}</strong>
                                         <span className="pm-muted">Deadline {formatDate(deadlineInfo.deadline, { timeStyle: "short" })}</span>
+                                        <span className="pm-muted">Evaluated {formatDate(deadlineInfo.evaluatedAt, { timeStyle: "short" })}</span>
                                     </>
                                 ) : <span className="pm-muted">Deadline information is unavailable.</span>}
                             </article>
@@ -425,7 +495,7 @@ function ProjectDetail({ projectId, onClose, onProjectChanged, onDeleted }) {
                                 <section className="pm-section">
                                     <div className="pm-section-heading"><div><span className="pm-eyebrow">IMPORTANCE</span><h3>Priority</h3></div></div>
                                     <form className="pm-compact-form" onSubmit={savePriority}>
-                                        <select name="priority" defaultValue={project.priority}>{PRIORITIES.map((priority) => <option key={priority}>{priority}</option>)}</select>
+                                        <select name="priority" value={priorityInput} onChange={(event) => setPriorityInput(event.target.value)}>{PRIORITIES.map((priority) => <option key={priority}>{priority}</option>)}</select>
                                         <button className="pm-button pm-button-quiet" type="submit" disabled={saving}>Update</button>
                                     </form>
                                 </section>
@@ -441,7 +511,11 @@ function ProjectDetail({ projectId, onClose, onProjectChanged, onDeleted }) {
 
                             <section className="pm-section">
                                 <div className="pm-section-heading"><div><span className="pm-eyebrow">TEAM CAPABILITIES</span><h3>Required skills <span className="pm-count">{requirements.length}</span></h3></div></div>
-                                {requirements.length > 0 ? (
+                                {requirementsLoading ? (
+                                    <div className="pm-loading"><span className="pm-spinner" /> Loading requirements…</div>
+                                ) : requirementsError ? (
+                                    <Alert>{requirementsError}</Alert>
+                                ) : requirements.length > 0 ? (
                                     <div className="pm-requirements">
                                         {requirements.map((requirement) => (
                                             <div className="pm-requirement" key={requirement.id}>
@@ -449,7 +523,9 @@ function ProjectDetail({ projectId, onClose, onProjectChanged, onDeleted }) {
                                                 <select aria-label={`${requirement.skill?.name || "Skill"} minimum proficiency`} value={requirement.minProficiency} onChange={(event) => updateRequirement(requirement, "minProficiency", event.target.value)} disabled={saving}>
                                                     {PROFICIENCIES.map((level) => <option key={level}>{level}</option>)}
                                                 </select>
-                                                <input aria-label={`${requirement.skill?.name || "Skill"} required count`} type="number" min="1" defaultValue={requirement.requiredCount} onBlur={(event) => {
+                                                <input aria-label={`${requirement.skill?.name || "Skill"} required count`} type="number" min="1" value={skillCountDrafts[requirement.id] ?? String(requirement.requiredCount)} onChange={(event) => {
+                                                    setSkillCountDrafts((current) => ({ ...current, [requirement.id]: event.target.value }));
+                                                }} onBlur={(event) => {
                                                     if (Number(event.target.value) !== requirement.requiredCount) {
                                                         updateRequirement(requirement, "requiredCount", event.target.value);
                                                     }
@@ -484,64 +560,82 @@ function ProjectDetail({ projectId, onClose, onProjectChanged, onDeleted }) {
 
 function ProjectManagement() {
     const [projects, setProjects] = useState([]);
-    const [pagination, setPagination] = useState({ page: 1, limit: PAGE_SIZE, total: null, totalPages: 0 });
+    const [pagination, setPagination] = useState({
+        page: 1,
+        limit: DEFAULT_PAGE_SIZE,
+        total: null,
+        totalPages: 0
+    });
     const [page, setPage] = useState(1);
+    const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
     const [priorityFilter, setPriorityFilter] = useState("");
     const [sortBy, setSortBy] = useState("createdAt");
     const [sortOrder, setSortOrder] = useState("desc");
-    const [loading, setLoading] = useState(true);
+    const [settledQueryKey, setSettledQueryKey] = useState("");
     const [saving, setSaving] = useState(false);
-    const [error, setError] = useState("");
+    const [apiError, setApiError] = useState(null);
     const [notice, setNotice] = useState("");
     const [showCreate, setShowCreate] = useState(false);
     const [selectedProjectId, setSelectedProjectId] = useState("");
     const [refreshKey, setRefreshKey] = useState(0);
+    const queryKey = JSON.stringify({ page, pageSize, priorityFilter, sortBy, sortOrder, refreshKey });
+    const loading = settledQueryKey !== queryKey;
+    const errorMessage = apiError ? getErrorMessage(apiError) : "";
 
+    // Cancel obsolete filter requests so a slower earlier page cannot overwrite newer results.
     useEffect(() => {
         const controller = new AbortController();
         async function loadProjects() {
-            setLoading(true);
-            setError("");
-            const query = new URLSearchParams({
-                page: String(page),
-                limit: String(PAGE_SIZE),
+            const query = {
+                page,
+                limit: pageSize,
                 sortBy,
                 sortOrder
-            });
-            if (priorityFilter) query.set("priority", priorityFilter);
+            };
+            if (priorityFilter) query.priority = priorityFilter;
 
             try {
-                const result = await request(`/api/projects?${query.toString()}`, { signal: controller.signal });
-                setProjects(result.data.projects);
-                setPagination(result.data.pagination);
-            } catch (loadError) {
-                if (loadError.name !== "AbortError") {
-                    setError(loadError.message);
-                    setProjects([]);
-                    setPagination({ page, limit: PAGE_SIZE, total: null, totalPages: 0 });
+                const result = await projectApi.listProjects(query, { signal: controller.signal });
+                if (controller.signal.aborted) {
+                    return;
                 }
-            } finally {
-                if (!controller.signal.aborted) setLoading(false);
+
+                setProjects(result.projects);
+                setPagination(result.pagination);
+                setApiError(null);
+                setSettledQueryKey(queryKey);
+                if (page > 1 && page > result.pagination.totalPages) {
+                    setPage(Math.max(1, result.pagination.totalPages));
+                }
+            } catch (loadError) {
+                if (loadError.name !== "AbortError" && !controller.signal.aborted) {
+                    setApiError(loadError);
+                    setProjects([]);
+                    setPagination({ page, limit: pageSize, total: null, totalPages: 0 });
+                    setSettledQueryKey(queryKey);
+                }
             }
         }
 
         loadProjects();
         return () => controller.abort();
-    }, [page, priorityFilter, sortBy, sortOrder, refreshKey]);
+    }, [page, pageSize, priorityFilter, queryKey, sortBy, sortOrder]);
 
     function refresh() {
         setRefreshKey((current) => current + 1);
     }
 
+    /** Creates only backend-supported fields, then refreshes the authoritative list totals and rows. */
     async function createProject(projectData) {
+        if (saving) {
+            return;
+        }
+
         setSaving(true);
-        setError("");
+        setApiError(null);
         setNotice("");
         try {
-            await request("/api/projects", {
-                method: "POST",
-                body: JSON.stringify(projectData)
-            });
+            await projectApi.createProject(projectData);
             setShowCreate(false);
             setPage(1);
             setNotice("Project created.");
@@ -563,7 +657,14 @@ function ProjectManagement() {
         setPage(1);
     }
 
+    function changePageSize(value) {
+        setPageSize(Number(value));
+        setPage(1);
+    }
+
     const pageCount = Math.max(1, pagination.totalPages);
+    const isAuthorizationUnavailable = apiError?.status === 503
+        && (apiError.code.includes("AUTHORIZATION") || apiError.code === "PROJECT_VISIBILITY_NOT_CONFIGURED");
 
     return (
         <main className="pm-page">
@@ -578,8 +679,8 @@ function ProjectManagement() {
                 </button>
             </div>
 
-            <Alert onDismiss={() => setError("")}>{error}</Alert>
-            <Alert onDismiss={() => setNotice("")}>{notice}</Alert>
+            {!loading && <Alert onDismiss={() => setApiError(null)}>{errorMessage}</Alert>}
+            <Alert tone="success" onDismiss={() => setNotice("")}>{notice}</Alert>
 
             <section className="pm-metrics" aria-label="Project overview">
                 <article className="pm-metric-card">
@@ -636,6 +737,12 @@ function ProjectManagement() {
                             <option value="priority:asc">Priority · Low to high</option>
                         </select>
                     </label>
+                    <label className="pm-filter">
+                        <span>Rows per page</span>
+                        <select value={pageSize} onChange={(event) => changePageSize(event.target.value)}>
+                            {PAGE_SIZES.map((size) => <option key={size} value={size}>{size}</option>)}
+                        </select>
+                    </label>
                     <span className="pm-result-count">
                         {pagination.total === null
                             ? "Project count unavailable"
@@ -645,12 +752,16 @@ function ProjectManagement() {
 
                 {loading ? (
                     <div className="pm-loading pm-board-loading"><span className="pm-spinner" /> Loading project portfolio…</div>
-                ) : error ? (
+                ) : apiError ? (
                     <div className="pm-blocked-state">
                         <span className="pm-blocked-mark">!</span>
                         <h3>Project data is not available</h3>
-                        <p>{error}</p>
-                        <p className="pm-muted">SkillSync project endpoints currently require configured project visibility authorization. This interface does not bypass that policy.</p>
+                        <p>{errorMessage}</p>
+                        <p className="pm-muted">
+                            {isAuthorizationUnavailable
+                                ? "The backend project authorization guard is fail-closed until its policy is configured. This interface does not bypass it."
+                                : "Check the API connection and your access, then retry."}
+                        </p>
                         <button className="pm-button pm-button-quiet" type="button" onClick={refresh}>Try again</button>
                     </div>
                 ) : projects.length === 0 ? (
@@ -681,7 +792,7 @@ function ProjectManagement() {
                     </div>
                 )}
 
-                {!loading && !error && pagination.totalPages > 1 && (
+                {!loading && !apiError && pagination.totalPages > 1 && (
                     <div className="pm-pagination">
                         <span>Page {page} of {pageCount}</span>
                         <div>
@@ -695,6 +806,7 @@ function ProjectManagement() {
             {showCreate && <ProjectForm onClose={() => setShowCreate(false)} onSubmit={createProject} saving={saving} />}
             {selectedProjectId && (
                 <ProjectDetail
+                    key={selectedProjectId}
                     projectId={selectedProjectId}
                     onClose={() => setSelectedProjectId("")}
                     onProjectChanged={refresh}
