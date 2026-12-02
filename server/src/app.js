@@ -5,10 +5,10 @@ import cookieParser from "cookie-parser";
 import rateLimit from "express-rate-limit";
 import authRoutes from "./routes/auth/auth.routes.js";
 import employeeRoutes from "./routes/employee/employee.routes.js";
-import projectRouter from "./routes/project.routes.js";
-import analyticsRoutes from "./routes/analytics/analytics.routes.js";
-import historyRoutes from "./routes/project/history.routes.js";
-import adminRoutes from "./routes/admin/admin.routes.js";
+import projectRouter from "./routes/project/project.routes.js";
+// import analyticsRoutes from "./routes/analytics/analytics.routes.js";
+// import historyRoutes from "./routes/project/history.routes.js";
+// import adminRoutes from "./routes/admin/admin.routes.js";
 import prisma from "./config/prisma.js";
 
 const app = express();
