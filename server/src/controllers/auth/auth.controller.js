@@ -2,22 +2,29 @@ import argon2 from "argon2";
 import jwt from "jsonwebtoken";
 import prisma from "../../config/prisma.js";
 
+const ALLOWED_ROLES = ["ADMIN", "MANAGER", "EMPLOYEE"];
+
+const accessSecret =process.env.JWT_SECRET_KEY;
+const refreshSecret = process.env.JWT_SECRET_KEY;
+
 const generateTokens = (user, employeeId) => {
+  if (!accessSecret || !refreshSecret) {
+    throw new Error("JWT secret is not configured in environment variables");
+  }
+
   const payload = {
     userId: user.id,
     employeeId: employeeId || null,
     role: user.role,
   };
 
-  const accessToken = jwt.sign(payload, process.env.ACCESS_TOKEN_SECRET, {
-    expiresIn: "15m",
+  const accessToken = jwt.sign(payload, accessSecret, {
+    expiresIn: process.env.JWT_ACCESS_EXPIRES_IN || "15m",
   });
 
-  const refreshToken = jwt.sign(
-    { userId: user.id },
-    process.env.REFRESH_TOKEN_SECRET,
-    { expiresIn: "7d" },
-  );
+  const refreshToken = jwt.sign({ userId: user.id }, refreshSecret, {
+    expiresIn: process.env.JWT_REFRESH_EXPIRES_IN || "7d",
+  });
 
   return { accessToken, refreshToken };
 };
@@ -25,11 +32,11 @@ const generateTokens = (user, employeeId) => {
 const cookieOptions = {
   httpOnly: true,
   secure: process.env.NODE_ENV === "production",
-  sameSite: "strict",
+  sameSite: "lax",
   maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
 };
 
-// 1. REGISTER (Creates User + Employee for ALL roles including ADMIN)
+// 1. REGISTER (Creates User + Employee atomically)
 export const register = async (req, res) => {
   try {
     const { email, password, fullName, designation, department, role } =
@@ -63,7 +70,6 @@ export const register = async (req, res) => {
         },
       });
 
-      // Create Employee profile for EVERY role (ADMIN, MANAGER, EMPLOYEE)
       const employee = await tx.employee.create({
         data: {
           userId: user.id,
@@ -108,6 +114,12 @@ export const register = async (req, res) => {
 export const login = async (req, res) => {
   try {
     const { email, password } = req.body;
+
+    if (!email || !password) {
+      return res
+        .status(400)
+        .json({ message: "email and password are required" });
+    }
 
     const user = await prisma.user.findUnique({
       where: { email },
@@ -158,7 +170,7 @@ export const refresh = async (req, res) => {
       return res.status(401).json({ message: "No refresh token cookie found" });
     }
 
-    const decoded = jwt.verify(incomingToken, process.env.REFRESH_TOKEN_SECRET);
+    const decoded = jwt.verify(incomingToken, refreshSecret);
     const user = await prisma.user.findUnique({
       where: { id: decoded.userId },
       include: { employee: true },
@@ -209,6 +221,7 @@ export const logout = async (req, res) => {
     res.clearCookie("refreshToken", cookieOptions);
     return res.status(200).json({ message: "Logged out successfully" });
   } catch (error) {
+    console.error("Logout error:", error);
     return res.status(500).json({ message: "Logout failed" });
   }
 };
