@@ -9,7 +9,8 @@ const AnalyticsDashboard = () => {
         const fetchAnalytics = async () => {
             try {
                 const response = await fetch(
-                    "http://localhost:5000/api/analytics/overview"
+                    "http://localhost:3000/api/analytics/overview",
+                    { credentials: "include" }
                 );
 
                 if (!response.ok) {

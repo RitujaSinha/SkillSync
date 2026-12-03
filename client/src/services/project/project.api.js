@@ -1,5 +1,5 @@
 // Vite can override the local default with VITE_API_BASE_URL (for example, https://host/api).
-const DEFAULT_API_BASE_URL = "http://localhost:5000/api";
+const DEFAULT_API_BASE_URL = "http://localhost:3000/api";
 
 function normalizeBaseUrl(baseUrl) {
     if (typeof baseUrl !== "string" || baseUrl.trim() === "") {
@@ -42,8 +42,7 @@ export class ProjectApiError extends Error {
 
 /**
  * Creates project API functions around an injected fetch implementation.
- * Tests can supply a mock; later, authentication can be connected by supplying the teammate's
- * shared authenticated fetch wrapper without inventing token storage in this project service.
+ * Requests include cookies so the server can authenticate the current session.
  */
 export function createProjectApi({
     baseUrl = import.meta.env?.VITE_API_BASE_URL || DEFAULT_API_BASE_URL,
@@ -72,6 +71,7 @@ export function createProjectApi({
         try {
             response = await fetchImpl(url, {
                 method,
+                credentials: "include",
                 signal,
                 headers: body === undefined ? undefined : { "Content-Type": "application/json" },
                 body: body === undefined ? undefined : JSON.stringify(body)
@@ -248,7 +248,7 @@ export function formatProjectApiError(error) {
     let prefix = "";
 
     if (status === 401) {
-        prefix = "Authentication is required; sign-in integration is pending or the session has expired. ";
+        prefix = "Your session is missing or expired. Sign in again. ";
     } else if (status === 403) {
         prefix = "Your account is not permitted to perform this project action. ";
     } else if (

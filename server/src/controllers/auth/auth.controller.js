@@ -106,7 +106,14 @@ export const register = async (req, res) => {
 // 2. LOGIN
 export const login = async (req, res) => {
     try {
-        const { email, password } = req.body;
+        const { email, password, portal } = req.body;
+        const supportedPortals = ["EMPLOYEE", "MANAGER", "ADMIN"];
+
+        if (portal !== undefined && !supportedPortals.includes(portal)) {
+            return res.status(400).json({
+                message: "Selected sign-in portal is invalid"
+            });
+        }
 
         if (
             typeof email !== "string" ||
@@ -142,6 +149,12 @@ export const login = async (req, res) => {
         if (!isValidPassword) {
             return res.status(401).json({
                 message: "Invalid credentials"
+            });
+        }
+
+        if (portal && user.role !== portal) {
+            return res.status(403).json({
+                message: "This account cannot sign in through the selected portal"
             });
         }
 

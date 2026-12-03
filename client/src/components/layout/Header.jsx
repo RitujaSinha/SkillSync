@@ -1,9 +1,8 @@
 function Header({
     title,
-    activePage,
     onMenuClick,
     onNotificationsClick,
-    onAuthClick
+    onLogout
 }) {
     return (
         <header className="app-header">
@@ -36,12 +35,10 @@ function Header({
                 </button>
 
                 <button
-                    onClick={onAuthClick}
+                    onClick={onLogout}
                     className="primary-button"
                 >
-                    {activePage === "auth"
-                        ? "Workspace"
-                        : "Sign In"}
+                    Sign Out
                 </button>
             </div>
         </header>

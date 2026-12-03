@@ -17,7 +17,7 @@ export class AuthApiError extends Error {
 }
 
 /**
- * Builds the login and registration calls using an injectable fetch implementation for tests.
+ * Builds the authentication calls using an injectable fetch implementation for tests.
  * Cookie credentials are included because the backend sets its refresh token as HttpOnly.
  */
 export function createAuthApi({
@@ -79,9 +79,9 @@ export function createAuthApi({
     }
 
     return {
-        /** Sends only the email and password fields accepted by the login handler. */
-        login({ email, password }) {
-            return post("/auth/login", { email, password });
+        /** Sends credentials and the selected portal for server-side role matching. */
+        login({ email, password, portal }) {
+            return post("/auth/login", { email, password, portal });
         },
 
         /**
@@ -96,6 +96,10 @@ export function createAuthApi({
                 designation,
                 department
             });
+        },
+
+        logout() {
+            return post("/auth/logout", {});
         }
     };
 }

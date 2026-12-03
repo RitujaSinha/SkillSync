@@ -20,7 +20,8 @@ const ProjectHistory = () => {
 
         try {
             const response = await fetch(
-                `http://localhost:5000/api/history/${encodeURIComponent(projectId.trim())}`
+                `http://localhost:3000/api/history/${encodeURIComponent(projectId.trim())}`,
+                { credentials: "include" }
             );
 
             if (!response.ok) {

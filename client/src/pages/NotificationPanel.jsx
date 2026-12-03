@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 
-const API_URL = "http://localhost:5000/api/notifications";
+const API_URL = "http://localhost:3000/api/notifications";
 
 const NotificationPanel = () => {
     const [notifications, setNotifications] = useState([]);
@@ -11,26 +11,27 @@ const NotificationPanel = () => {
         notification => !notification.isRead
     ).length;
 
+    const requestNotifications = async () => {
+        const response = await fetch(API_URL, {
+            credentials: "include"
+        });
+
+        if (response.status === 401) {
+            throw new Error("Please log in to view notifications");
+        }
+
+        if (!response.ok) {
+            throw new Error("Failed to fetch notifications");
+        }
+
+        const result = await response.json();
+        return result.data;
+    };
+
     const fetchNotifications = async () => {
         try {
             setError("");
-
-            const response = await fetch(API_URL, {
-                credentials: "include"
-            });
-
-            if (response.status === 401) {
-                throw new Error("Please log in to view notifications");
-            }
-
-            if (!response.ok) {
-                throw new Error("Failed to fetch notifications");
-            }
-
-            const result = await response.json();
-
-            setNotifications(result.data);
-
+            setNotifications(await requestNotifications());
         } catch (error) {
             setError(error.message);
         } finally {
@@ -39,7 +40,29 @@ const NotificationPanel = () => {
     };
 
     useEffect(() => {
-        fetchNotifications();
+        let isCurrent = true;
+
+        requestNotifications()
+            .then(result => {
+                if (isCurrent) {
+                    setError("");
+                    setNotifications(result);
+                }
+            })
+            .catch(error => {
+                if (isCurrent) {
+                    setError(error.message);
+                }
+            })
+            .finally(() => {
+                if (isCurrent) {
+                    setLoading(false);
+                }
+            });
+
+        return () => {
+            isCurrent = false;
+        };
     }, []);
 
     const markAsRead = async (notificationId) => {

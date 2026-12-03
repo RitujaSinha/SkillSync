@@ -12,8 +12,13 @@ function Sidebar({
     activePage,
     onNavigate,
     isOpen,
-    onClose
+    onClose,
+    allowedPages
 }) {
+    const visibleNavigation = navigation.filter((item) =>
+        allowedPages.includes(item.id)
+    );
+
     return (
         <>
             {isOpen && (
@@ -45,7 +50,7 @@ function Sidebar({
                 </div>
 
                 <nav className="flex flex-1 flex-col gap-2 p-4">
-                    {navigation.map((item) => (
+                    {visibleNavigation.map((item) => (
                         <button
                             key={item.id}
                             type="button"

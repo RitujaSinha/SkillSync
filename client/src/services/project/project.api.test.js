@@ -30,6 +30,24 @@ function createMockApi(responses, baseUrl = "https://skillsync.test/api/") {
 }
 
 describe("SkillSync project API", () => {
+    it("uses the local server by default and includes cookie credentials", async () => {
+        const calls = [];
+        const api = createProjectApi({
+            fetchImpl: async (url, options) => {
+                calls.push({ url, options });
+                return jsonResponse(200, {
+                    success: true,
+                    data: { projects: [], pagination: {} }
+                });
+            }
+        });
+
+        await api.listProjects();
+
+        assert.equal(calls[0].url, "http://localhost:3000/api/projects");
+        assert.equal(calls[0].options.credentials, "include");
+    });
+
     it("serializes supported list filters and returns project and pagination data", async () => {
         const { api, calls } = createMockApi([
             jsonResponse(200, {
@@ -209,7 +227,7 @@ describe("SkillSync project API", () => {
 
         assert.match(validationMessage, /deadline: Must not precede startDate/);
         assert.match(authorizationMessage, /temporarily unavailable while authorization is configured/);
-        assert.match(authenticationMessage, /sign-in integration is pending/);
+        assert.match(authenticationMessage, /session is missing or expired/);
     });
 
     it("handles network failures without exposing the underlying exception", async () => {

@@ -1,19 +1,27 @@
 import { useState, useEffect } from "react";
 
-const API_URL = "http://localhost:5000/api/manager";
+const API_URL = "http://localhost:3000/api/manager";
 
-const ManagerDashboard = () => {
+const ManagerDashboard = ({ currentUser, userRole }) => {
     const [managers, setManagers] = useState([]);
-    const [managerId, setManagerId] = useState("");
-    const [overview, setOverview] = useState(null);
-    const [projects, setProjects] = useState([]);
-    const [loading, setLoading] = useState(false);
-    const [error, setError] = useState("");
+    const [selectedManagerId, setSelectedManagerId] = useState("");
+    const [dashboard, setDashboard] = useState(null);
+    const managerId = userRole === "MANAGER"
+        ? currentUser?.employee?.id || ""
+        : selectedManagerId;
 
     useEffect(() => {
+        if (userRole !== "ADMIN") {
+            return;
+        }
+
+        const controller = new AbortController();
         const fetchManagers = async () => {
             try {
-                const response = await fetch(`${API_URL}/list`);
+                const response = await fetch(`${API_URL}/list`, {
+                    credentials: "include",
+                    signal: controller.signal
+                });
 
                 if (!response.ok) {
                     throw new Error("Failed to fetch managers");
@@ -23,36 +31,40 @@ const ManagerDashboard = () => {
 
                 setManagers(result.data);
             } catch (error) {
-                setError(error.message);
+                if (!controller.signal.aborted) {
+                    setDashboard({
+                        managerId: "",
+                        error: error.message,
+                        overview: null,
+                        projects: []
+                    });
+                }
             }
         };
 
         fetchManagers();
-    }, []);
+
+        return () => controller.abort();
+    }, [userRole]);
 
     useEffect(() => {
-        setOverview(null);
-        setProjects([]);
-
         if (!managerId) {
-            setLoading(false);
             return;
         }
 
         const controller = new AbortController();
 
         const fetchDashboard = async () => {
-            setLoading(true);
-            setError("");
-
             try {
                 const [overviewResponse, projectsResponse] =
                     await Promise.all([
                         fetch(`${API_URL}/${managerId}/overview`, {
-                            signal: controller.signal
+                            signal: controller.signal,
+                            credentials: "include"
                         }),
                         fetch(`${API_URL}/${managerId}/projects`, {
-                            signal: controller.signal
+                            signal: controller.signal,
+                            credentials: "include"
                         })
                     ]);
 
@@ -64,17 +76,22 @@ const ManagerDashboard = () => {
                 const projectsResult = await projectsResponse.json();
 
                 if (!controller.signal.aborted) {
-                    setOverview(overviewResult.data);
-                    setProjects(projectsResult.data);
+                    setDashboard({
+                        managerId,
+                        error: "",
+                        overview: overviewResult.data,
+                        projects: projectsResult.data
+                    });
                 }
 
             } catch (error) {
                 if (!controller.signal.aborted) {
-                    setError(error.message);
-                }
-            } finally {
-                if (!controller.signal.aborted) {
-                    setLoading(false);
+                    setDashboard({
+                        managerId,
+                        error: error.message,
+                        overview: null,
+                        projects: []
+                    });
                 }
             }
         };
@@ -85,27 +102,38 @@ const ManagerDashboard = () => {
 
     }, [managerId]);
 
+    const currentDashboard = dashboard?.managerId === managerId ? dashboard : null;
+    const overview = currentDashboard?.overview;
+    const projects = currentDashboard?.projects || [];
+    const loading = Boolean(managerId) && !currentDashboard;
+    const error = userRole === "MANAGER" && !managerId
+        ? "Your account is not linked to a manager profile."
+        : currentDashboard?.error || "";
+
     return (
         <div>
             <h1>Manager Dashboard</h1>
 
-            <label>Select Manager: </label>
+            {userRole === "ADMIN" && (
+                <>
+                    <label htmlFor="manager-select">Select Manager: </label>
+                    <select
+                        id="manager-select"
+                        value={managerId}
+                        onChange={event => setSelectedManagerId(event.target.value)}
+                    >
+                        <option value="">Select a manager</option>
+                        {managers.map(manager => (
+                            <option key={manager.id} value={manager.id}>
+                                {manager.fullName} - {manager.department}
+                            </option>
+                        ))}
+                    </select>
 
-            <select
-                value={managerId}
-                onChange={event => setManagerId(event.target.value)}
-            >
-                <option value="">Select a manager</option>
-
-                {managers.map(manager => (
-                    <option key={manager.id} value={manager.id}>
-                        {manager.fullName} - {manager.department}
-                    </option>
-                ))}
-            </select>
-
-            {managers.length === 0 && (
-                <p>No managers available.</p>
+                    {managers.length === 0 && (
+                        <p>No managers available.</p>
+                    )}
+                </>
             )}
 
             {loading && <p>Loading dashboard...</p>}

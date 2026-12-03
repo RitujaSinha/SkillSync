@@ -27,6 +27,24 @@ describe("SkillSync authentication API", () => {
         assert.equal(calls[0], "http://localhost:3000/api/auth/login");
     });
 
+    it("sends logout to the auth endpoint with cookie support", async () => {
+        const calls = [];
+        const api = createAuthApi({
+            baseUrl: "https://skillsync.test",
+            fetchImpl: async (url, options) => {
+                calls.push({ url, options });
+                return jsonResponse(200, { message: "Logged out successfully" });
+            }
+        });
+
+        await api.logout();
+
+        assert.equal(calls[0].url, "https://skillsync.test/api/auth/logout");
+        assert.equal(calls[0].options.method, "POST");
+        assert.equal(calls[0].options.credentials, "include");
+        assert.deepEqual(JSON.parse(calls[0].options.body), {});
+    });
+
     it("sends login credentials to the expected endpoint with cookie support", async () => {
         const calls = [];
         const api = createAuthApi({
@@ -40,7 +58,11 @@ describe("SkillSync authentication API", () => {
             }
         });
 
-        const result = await api.login({ email: "worker@example.test", password: "secret" });
+        const result = await api.login({
+            email: "worker@example.test",
+            password: "secret",
+            portal: "EMPLOYEE"
+        });
 
         assert.deepEqual(result, {
             accessToken: "token",
@@ -52,7 +74,8 @@ describe("SkillSync authentication API", () => {
         assert.equal(calls[0].options.headers["Content-Type"], "application/json");
         assert.deepEqual(JSON.parse(calls[0].options.body), {
             email: "worker@example.test",
-            password: "secret"
+            password: "secret",
+            portal: "EMPLOYEE"
         });
     });
 
