@@ -13,7 +13,7 @@ function authErrorMessage(error) {
     return error?.message || "Something went wrong. Please try again.";
 }
 
-export default function AuthPage() {
+export default function AuthPage({ onLoginSuccess }) {
     const [mode, setMode] = useState("login");
     const [values, setValues] = useState({
         email: "",
@@ -26,7 +26,6 @@ export default function AuthPage() {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
     const [success, setSuccess] = useState("");
-    const [signedInUser, setSignedInUser] = useState(null);
     const isRegister = mode === "register";
 
     function update(field, value) {
@@ -37,7 +36,6 @@ export default function AuthPage() {
         setMode(nextMode);
         setError("");
         setSuccess("");
-        setSignedInUser(null);
     }
 
     async function submit(event) {
@@ -64,13 +62,11 @@ export default function AuthPage() {
                 setValues((current) => ({ ...current, password: "", confirmPassword: "" }));
                 setMode("login");
             } else {
-                const result = await authApi.login({
+                await authApi.login({
                     email: values.email.trim(),
                     password: values.password
                 });
-                setSignedInUser(result.user || null);
-                setSuccess(`Welcome${result.user?.employee?.fullName ? `, ${result.user.employee.fullName}` : ""}. Sign-in succeeded.`);
-                setValues((current) => ({ ...current, password: "", confirmPassword: "" }));
+                onLoginSuccess();
             }
         } catch (submitError) {
             setError(authErrorMessage(submitError));
@@ -143,16 +139,6 @@ export default function AuthPage() {
                         {success && (
                             <div role="status" className="mt-5 rounded-lg border border-green-900 bg-green-950/40 px-4 py-3 text-sm leading-relaxed text-green-200">
                                 <p>{success}</p>
-                                {signedInUser && (
-                                    <p className="mt-2 text-xs text-green-100/70">
-                                        Signed in as {signedInUser.email} · {signedInUser.role}
-                                    </p>
-                                )}
-                                {signedInUser && (
-                                    <p className="mt-2 text-xs text-green-100/70">
-                                        Project APIs may remain unavailable until shared authorization integration is complete.
-                                    </p>
-                                )}
                             </div>
                         )}
 

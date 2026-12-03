@@ -23,7 +23,11 @@ export default function App() {
     const [activePage, setActivePage] = useState("auth");
 
     if (activePage === "auth") {
-        return <AuthPage />;
+        return (
+            <AuthPage
+                onLoginSuccess={() => setActivePage("analytics")}
+            />
+        );
     }
 
     const ActivePage = pages[activePage] || ProjectManagement;

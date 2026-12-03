@@ -13,6 +13,20 @@ function jsonResponse(status, payload) {
 }
 
 describe("SkillSync authentication API", () => {
+    it("uses the local server port by default", async () => {
+        const calls = [];
+        const api = createAuthApi({
+            fetchImpl: async (url) => {
+                calls.push(url);
+                return jsonResponse(200, { message: "Login successful" });
+            }
+        });
+
+        await api.login({ email: "worker@example.test", password: "secret" });
+
+        assert.equal(calls[0], "http://localhost:3000/api/auth/login");
+    });
+
     it("sends login credentials to the expected endpoint with cookie support", async () => {
         const calls = [];
         const api = createAuthApi({
